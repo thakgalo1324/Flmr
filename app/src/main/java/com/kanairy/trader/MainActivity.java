@@ -1,9 +1,12 @@
 package com.kanairy.trader;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.WindowInsets;
 import android.webkit.ValueCallback;
@@ -16,11 +19,86 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import androidx.webkit.WebViewAssetLoader;
 
-/** Hosts the Kanairy interface (bundled web app) full screen. The robot itself runs in KanairyService. */
+/** Hosts the bundled Kanairy interface and authorizes the read-only native trade-message receiver. */
 public class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
+    private static final int NOTIFICATION_PERMISSION = 71;
     private WebView web;
     private ValueCallback<Uri[]> chooser;
+    private boolean resumed;
+    private boolean validatingNotifications;
+    private boolean requestingNotifications;
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        refreshTradeNotifications();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    /** Also called from the JS bridge only after account validation or notification opt-in. */
+    void refreshTradeNotifications() {
+        runOnUiThread(() -> {
+            if (!resumed || isFinishing() || isDestroyed()) return;
+            final SignedVpsClient.Identity identity;
+            synchronized (SignedVpsClient.ACCOUNT_LOCK) {
+                identity = SignedVpsClient.snapshot(this);
+                if (identity == null || !TradeNotifications.enabled(this, identity)) return;
+                if (TradeNotifications.verified(this, identity)) {
+                    startTradeNotifications(identity);
+                    return;
+                }
+            }
+            // Migration for credentials saved before native notifications were installed.
+            // A syntactically valid saveCode is not proof that the account exists.
+            if (validatingNotifications) return;
+            validatingNotifications = true;
+            new Thread(() -> {
+                boolean accepted = false;
+                try {
+                    SignedVpsClient.Result result = SignedVpsClient.request(identity, "GET", "/api/me", "", null);
+                    if (result.status == 200 && new org.json.JSONObject(result.text).optBoolean("ok", false)) {
+                        accepted = TradeNotifications.acceptValidation(this, identity);
+                    }
+                } catch (Exception ignored) { }
+                final boolean validated = accepted;
+                runOnUiThread(() -> {
+                    validatingNotifications = false;
+                    if (validated) refreshTradeNotifications();
+                });
+            }, "trade-account-validation").start();
+        });
+    }
+
+    private void startTradeNotifications(SignedVpsClient.Identity identity) {
+        // Caller is on the foreground Activity's main thread and holds ACCOUNT_LOCK.
+        if (!resumed || !SignedVpsClient.isCurrent(this, identity)) return;
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            if (!requestingNotifications && !TradeNotifications.state(this).getBoolean("permission_requested", false)) {
+                requestingNotifications = true;
+                TradeNotifications.state(this).edit().putBoolean("permission_requested", true).apply();
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION);
+            }
+            // Respect denial; the user can grant permission in Android's app notification settings.
+            return;
+        }
+        if (!TradeNotifications.permitted(this)) return;
+        try { startForegroundService(new Intent(this, TradeNotificationService.class)); }
+        catch (RuntimeException ignored) { /* Activity may have just lost its foreground start privilege. */ }
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == NOTIFICATION_PERMISSION) {
+            requestingNotifications = false;
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) refreshTradeNotifications();
+        }
+    }
 
     /** A post shared from WhatsApp (Share, then Kanairy) is parked for the page to pick up. */
     private void takeShare(Intent in) {

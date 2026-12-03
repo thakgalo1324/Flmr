@@ -72,7 +72,7 @@ try {
 const CMD = process.argv[2];
 if (['new', 'list', 'remove', 'code'].includes(CMD)) {
   const q = CMD === 'list' ? '/list' : `/${CMD}?name=${encodeURIComponent(process.argv[3] || '')}`;
-  await new Promise(() => http.get({ host: '127.0.0.1', port: gw.adminPort, path: q, timeout: 5000 }, r => {
+  await new Promise(() => http.get({ host: '127.0.0.1', port: gw.adminPort, path: q, timeout: 5000, headers: { 'X-Admin-Key': gw.appKey } }, r => {
     let t = ''; r.on('data', d => t += d); r.on('end', () => {
       let j = {}; try { j = JSON.parse(t); } catch { /* not json */ }
       if (!j.ok) console.log('\n  ' + (j.error || 'Could not do that.') + '\n');
@@ -99,7 +99,8 @@ function writeWorkerCfg(name, u) {
   fs.mkdirSync(dir, { recursive: true });
   const f = path.join(dir, 'config.json'), cur = readJson(f) || {};
   writeJson(f, { ...cur, appKey: u.workerKey, eaToken: gw.eaToken, appPort: workerPort(u), appHost: '127.0.0.1', eaPort: gw.eaPort, eaHost: eaHost(u),
-    mt5Source: gw.mt5Source, mt5Path: path.join(mt5Dir(name), 'terminal64.exe'), mt5DataDir: mt5Dir(name), portable: true, allowLive: !!gw.allowLive, autoLaunch: true, quiet: true });
+    mt5Source: gw.mt5Source, mt5Path: path.join(mt5Dir(name), 'terminal64.exe'), mt5DataDir: mt5Dir(name), portable: true, allowLive: !!gw.allowLive, autoLaunch: false, quiet: true,
+    engine: 'GoldGridscalpingMT5', timeframe: 'M5', pythonPath: gw.pythonPath || cur.pythonPath || 'python' });
 }
 
 // Private MT5 copy for this person (program files only, no accounts, no charts).
@@ -154,7 +155,7 @@ function verify(req, body, key) {
 }
 
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{1,19}$/;
-function allocN() { const used = new Set(Object.values(users).map(u => u.n)); for (let i = 1; i <= 240; i++) if (!used.has(i)) return i; return 0; }
+function allocN() { const used = new Set(Object.values(users).map(u => u.n)); for (let i = 1; i <= Math.min(10, gw.maxUsers); i++) if (!used.has(i)) return i; return 0; }
 
 // ---------- codes ----------
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 symbols, no I or O, so 9 characters = 45 bits
@@ -226,10 +227,11 @@ const server = http.createServer(async (req, res) => {
     const u = name ? users[name] : null;
     if (!u || !verify(req, body, u.key)) { strike(ip); return send(res, 401, { error: 'unauthorized' }); }
     bad.delete(ip);
-    if (req.url === '/api/me') return send(res, 200, { ok: true, name, prep: prep[name] || 'ready' });
-    if (req.url === '/api/account/delete') { removeUser(name); return send(res, 200, { ok: true }); }
+    startWorker(name);
+    if (req.url === '/api/me' && req.method === 'GET') return send(res, 200, { ok: true, name, prep: prep[name] || 'ready', engine: 'GoldGridscalpingMT5', timeframe: 'M5' });
+    if (req.url === '/api/account/delete' && req.method === 'POST') { removeUser(name); return send(res, 200, { ok: true }); }
     const p = prep[name] || 'ready';
-    if (req.url === '/api/launch' && p !== 'ready') return send(res, 200, { ok: false, error: p === 'copying' ? 'Setting up your private MT5. Give it a few minutes, then try again.' : p.replace(/^failed: /, '') });
+    if (['/api/launch', '/api/run', '/api/login', '/api/kill'].includes(req.url) && p !== 'ready') return send(res, 503, { ok: false, error: p === 'copying' ? 'Setting up your private MT5. Give it a few minutes, then try again.' : p.replace(/^failed: /, '') });
     const r = await forward(name, req, body);
     if (req.url === '/api/status' && r.status === 200) {
       try {
@@ -257,6 +259,8 @@ async function banner() {
 
 // Admin: only reachable from this computer (127.0.0.1). new-code.bat uses it.
 http.createServer((req, res) => {
+  const key = Buffer.from(String(req.headers['x-admin-key'] || '')), expected = Buffer.from(gw.appKey);
+  if (key.length !== expected.length || !crypto.timingSafeEqual(key, expected)) return send(res, 401, { ok: false, error: 'unauthorized' });
   const u = new URL(req.url, 'http://x'), name = String(u.searchParams.get('name') || '').trim().toLowerCase();
   if (u.pathname === '/list') return send(res, 200, { ok: true, max: gw.maxUsers, users: Object.entries(users).map(([n, x]) => ({ name: n, code: pretty(x.code) })) });
   if (u.pathname === '/new') return send(res, 200, createUser(name));
@@ -279,4 +283,21 @@ server.listen(gw.appPort, '0.0.0.0', () => {
   for (const name of Object.keys(users)) { prepareMt5(name); startWorker(name); }
   banner();
 });
-process.on('SIGINT', () => { for (const w of workers.values()) { w.stopping = true; try { w.child.kill(); } catch { /* gone */ } } process.exit(0); });
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return; shuttingDown = true;
+  server.close();
+  // Windows child.kill() is forceful and does not run the worker's JS SIGTERM handler.
+  // Stop exact private terminals before terminating their controllers.
+  await Promise.all([...workers.keys()].map(name => new Promise(resolve => killUserMt5(name, resolve))));
+  const children = [...workers.values()];
+  await Promise.all(children.map(w => new Promise(resolve => {
+    w.stopping = true;
+    w.child.once('exit', resolve);
+    try { w.child.kill(); } catch { resolve(); }
+    setTimeout(resolve, 20000).unref();
+  })));
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

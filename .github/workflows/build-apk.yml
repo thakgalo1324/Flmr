@@ -10,6 +10,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Offline GoldGrid regressions (no broker connection)
+        run: |
+          node --experimental-vm-modules --test tests/goldgrid.test.mjs tests/gateway.test.mjs tests/frontend.test.mjs
+          PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -p test_goldgrid_monitor.py
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4

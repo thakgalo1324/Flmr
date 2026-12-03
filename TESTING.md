@@ -6,7 +6,7 @@ This record describes checks run in the Manus sandbox for this source update. Al
 
 - 25 Node.js regression tests for the GoldGrid controller, multi-user gateway and frontend/session behavior.
 - 46 Python unit tests for account-verified MT5 monitoring, analytics and monitor permission/telemetry handling.
-- 13 Chromium browser integration checks using a mocked signed Android API.
+- 14 Chromium browser integration checks using a mocked signed Android API, including a delayed MT5 startup failure surfaced as a visible toast.
 - 25 local Android notification/network protocol checks, including account separation, event de-duplication, signed requests and cancellation behavior.
 - Android Java sources compiled with Java 17 against Android API 35.
 - JavaScript module syntax checks for the changed frontend modules; Node.js syntax checks for the VPS gateway, controller and diagnostics; Python compilation checks for the Windows-side helpers.

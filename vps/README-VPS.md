@@ -1,93 +1,58 @@
-# Kanairy on your VPS (easy setup)
+# GoldGrid on the existing Windows VPS
 
-The VPS runs MT5, the Kanairy EA and this server. Your phone app only controls it.
+The phone controls a public Node gateway. Each of at most ten users has a private worker API, portable MT5 copy, broker credentials and trade journal under `C:\ProgramData\Kanairy`. Only the supplied GoldGrid EX5 is attached, on an M5 chart. There is no old Kanairy trading bridge or strategy evaluator in the active controller.
 
-    Phone app  --(signed requests, port 8766)-->  Kanairy server  <--(127.0.0.1:80)-->  KanairyEA in MT5
+## Upgrade without losing accounts
 
-## Setup, three steps
-1. Install **MetaTrader 5** on the VPS and open it once (so it creates its data folder). Keep the `vps` and `mt5` folders side by side.
-2. Double-click **`start-kanairy.bat`** in the `vps` folder. It does the rest:
-   - installs Node.js if missing (if it does, close the window and double-click again),
-   - opens port 8766 in Windows Firewall (tap Yes),
-   - finds MT5, copies `KanairyEA.mq5` in and compiles it,
-   - prints your **Phone address** and **App key**.
-3. In your VPS provider's website, open **TCP port 8766** in its firewall (security group). Windows cannot do this part for you.
+1. Stop each bot from the current app, then stop the old gateway and its workers. Check the private terminals have exited. Do not run `stop-other-mt5.bat`, which is a legacy global process-management tool.
+2. Back up `C:\ProgramData\Kanairy` securely. It contains account codes, signing keys and encrypted credentials; do not upload it to a public repository. Keep a copy of the old app/server release for rollback.
+3. Replace the project `vps` and `mt5` folders together, keeping them side by side. Leave `C:\ProgramData\Kanairy` untouched. The original GoldGrid EX5 must exist in `mt5`.
+4. Install current Node.js LTS and **64-bit Windows Python**, then run `python -m pip install -r requirements.txt` in `vps`. Set `pythonPath` in `C:\ProgramData\Kanairy\gateway.json` to the full Python executable path if `python` does not point to that installation.
+5. Install MT5 on the VPS and open it once. Ensure `mt5Source` in `gateway.json` points to the directory containing `terminal64.exe`. The gateway copies program files to each user's portable directory; it does not copy a shared broker account.
+6. Start `start-kanairy.bat`. Existing account codes are retained. The first fresh server creates an `owner` code; `new-code.bat` creates further accounts, up to ten. The EA and URL settings are provisioned for every private terminal automatically.
+7. Install the rebuilt Android app using the same signing key as the current installation. Its existing server address is retained in `app/src/main/assets/web/js/lux/host.js`; verify that address is still yours before distributing the app. Changing the address requires rebuilding the app.
 
-Then on the phone: Kanairy, Setup, enter the address and key, tap Connect. Account, enter your broker login (demo first), tap Launch MT5.
+The new worker starts **stopped**, even if an older release was trading. A server/worker crash does not automatically resume trading. Signing in or saving an account installs/prepares the EA but never enables it by itself.
 
-## Keep it running (set once)
-- Right-click `autostart-kanairy.bat`, choose Run as administrator. Kanairy server then starts every time you sign in to the VPS.
-- The server now starts MT5 by itself with your saved login (set `"autoLaunch": false` in `config.json` to turn that off), checks every 15 seconds that MT5 is alive, and restarts it if the EA does not connect within 2 minutes.
-- It also writes the WebRequest permission into MT5's own settings every launch, so you never tick it by hand.
-- After a full reboot, reconnect with Remote Desktop once so the Windows desktop exists. For no-touch reboots, turn on auto-logon (Win+R, `netplwiz`).
-- Allocate an Elastic IP in EC2 and attach it to the instance so the phone address never changes.
-- The app's EA row now tells you why it is not connected (MT5 not running, wrong token, EA silent).
+## Connection security
 
-## If something does not work
-- **First, double-click `fix-everything.bat`.** It checks every link (MT5, EA, token, WebRequest permission, Windows firewall, server, AWS port, clock), repairs what it can, and prints exactly what is left. Report is saved in `data\doctor-report.txt`.
-- `MT5 not found`: install MetaTrader 5, open it once, run the bat again. Or set `mt5Path` and `mt5DataDir` in `config.json` by hand.
-- EA did not compile: open MT5, press F4, open KanairyEA, press F7, and read the errors.
-- Phone cannot connect: open `http://YOUR_VPS_IP:8766/api/status` in the phone browser. `{"error":"unauthorized"}` means the server is reachable. If the page never loads, port 8766 is closed in the provider firewall.
+Only the public gateway port, normally 8766, should be reachable by phones. Worker ports, normally 9101–9110, bind to localhost. The old port-80 trading bridge has been removed from the active controller and does not need a firewall rule.
 
-## Linux
-`node server.js` works the same. MT5 needs Wine there. Set `mt5Path` to the Wine path of `terminal64.exe`.
+App requests use per-user HMAC signatures with replay protection. This protects integrity but **does not encrypt traffic**. The supplied app still points to its original plain-HTTP VPS address. Before production use, configure a trusted HTTPS reverse proxy or a private VPN, update `host.js` to that endpoint, rebuild the app and restrict access to the raw backend port. No TLS certificate or provider firewall was changed in this sandbox.
 
-## Security
-- Every app request is signed with your App key and expires in 60 seconds, so nobody can place or replay trades without the key. The key never travels over the network.
-- Traffic itself is plain HTTP. Balances and trades are visible to someone on your network path. For privacy put the server behind HTTPS (Caddy or Cloudflare Tunnel) or a VPN such as Tailscale, and use that address in the app.
-- The EA bridge (port 80) listens on the VPS itself only. Do not open it in the AWS security group. MetaTrader's WebRequest can only reach the standard web ports, which is why it is 80. If another program uses port 80 (IIS, for example), stop that program.
-- Your broker password is stored encrypted in `data\secrets.json` and written to MT5's start file only while MT5 starts (removed after 90 seconds).
-- The EA refuses real accounts unless `allowLive` is `true` in `config.json`. Use a demo account first.
+Every private terminal's allow-list includes `https://127.0.1.1` through `https://127.0.1.10`, the HTTP equivalents, localhost and 127.0.0.1. Existing third-party license URLs are preserved. Provisioning happens while the terminal is stopped and before launch. Adding HTTPS URLs does not create a local HTTPS server or a trusted certificate. The compiled GoldGrid EA is not rewritten to call those addresses.
 
-## Import your own EA (.mq5)
-In the app, Strategy tab, **Import an EA**. Pick a `.mq5` source (this server compiles it with MetaEditor) or a compiled `.ex5` (copied into MT5 as it is) and it runs inside MT5.
-- An `.ex5` cannot be inspected by Kanairy, so only use ones you trust and are licensed for. EAs that need a DLL are refused (Kanairy keeps DLLs off). EAs that `#include` your own files will fail to compile; the error shows in the app.
-- Optional: add the EA's `.set` settings file, choose the chart timeframe, then tap **Run it on my VPS**. The symbol is the one set in Account.
-- An imported EA trades **by itself**. Kanairy's guard rails, the live-account lock (`allowLive`) and the Live crown do not apply to it. Use a demo account first.
-- The Live screen's stop button shuts MT5 down so the EA cannot trade. Open trades stay open with their broker stops.
-- **Back to my XML strategy** switches back to KanairyEA. Imported files live in MT5's `MQL5\Experts\Imported` folder; compile output is in `data\ea-compile.log`.
-- Only import EAs you own or are licensed to use.
+## Account and Start/Stop verification
 
-## Many people on one VPS (up to 10)
-`start-kanairy.bat` now starts the **gateway**. One public port, **one app key for everyone**, and each person has their own name and PIN.
-- **One app key, one EA key, forever.** They are created once and stored in `C:\ProgramData\Kanairy` (not in this folder), so replacing the `vps` folder never changes them. If you already had a key in `vps\config.json`, it is kept.
-- **In the app:** Setup, enter the address and the app key once, then **Create account** (name + PIN). On another phone, use **Sign in** with the same name and PIN.
-- **Each person is separate:** their own broker login, strategy, imported EAs, settings and their own private copy of MT5 (copied automatically the first time, a few minutes). Nobody sees anyone else's account.
-- **Server size:** each MT5 uses roughly 300 to 600 MB of RAM and about 400 MB of disk. For 10 people plan for 8 GB RAM or more.
-- **Limits:** 10 accounts by default (`maxUsers` in `ProgramData\Kanairy\gateway.json`). 8 wrong PINs lock that account for 5 minutes. Deleting an account in the app removes its files and private MT5.
-- **Start and stop an imported EA from the phone:** with an imported `.mq5` or `.ex5`, hold the crown to start MT5 with it, tap to stop it. Stopping shuts down only that person's MT5.
-- The old single-account `server.js` still works if you run it directly, but the gateway is the normal way now. Close any old "Kanairy server" window before starting the gateway, because both use port 8766.
-- Everyone's EA talks to the server on its own private address (127.0.1.x, port 80), all with the same EA key.
+Use a demo account first. Enter the exact broker server name and exact symbol, including any broker suffix. Save the login and password. Launch MT5 opens an idle private terminal with automated trading disabled. Holding Start first opens an idle terminal, verifies that the path, account login, server and account type match, then restarts with GoldGrid attached to an M5 chart and automated trading enabled. Startup may take one or two minutes.
 
-## Ratchet (trailing) trades
+The existing `allowLive=false` default is enforced from the broker's reported account mode before GoldGrid is enabled. To intentionally permit live accounts, the owner must set `allowLive` to `true` in `gateway.json` and restart the gateway. The old Kanairy inputs/guard rails are not applied to the opaque GoldGrid binary. Its own license, settings, lot size, DLL requirements and trading protections must be checked with its author. DLL imports remain disabled.
 
-Add `<trail step="0.2"/>` to a strategy. The take-profit is then a target, not an exit. When price passes it, the trade stays open and the stop moves up one step at a time (step = 0.2 x the stop distance, so one fifth). The stop only ever moves in your favour. Needs the updated KanairyEA (the server recompiles it when you press Launch MT5).
+An optional author-provided preset can be placed at `mt5/GoldGridscalpingMT5.set`; it is copied into every user's Presets directory. Do not invent input names from the compiled EX5. Actual EA attachment, licensing and trading behavior still require a Windows MT5 demo test. The app's Running status confirms the managed terminal and broker telemetry, not a proprietary EA's internal readiness.
 
-## Trade signals (paste a post, the server places the orders)
+Stop terminates only the current user's exact `terminal64.exe` path and stops its monitor. Existing broker positions and pending orders remain. Pending orders can still execute at the broker, and software-managed trailing/grid exits pause when the terminal stops. The separate confirmed Close all and stop action stops the EA, connects without attaching any expert, cancels **all** pending orders and closes **all** account positions, including manual ones; failures are surfaced in status and Activity. The controller never claims a rejected close succeeded.
 
-In the app, Setup has a Signals card. Paste a post such as `GOLD BUY 3927 3928 / TP 3935 / TP 3945 / TP 3960 / SL 3920`. The server reads the entry zone, stop loss and take profits and sends one market order per take profit (up to your open-trade limit), only while the bot is started and price is inside the entry zone. Posts without a stop loss are rejected. Modes: Off, Ask first (you tap Execute), Auto. In the app you can also press Share on a post in WhatsApp and pick Kanairy.
+## Trade notifications and analytics
 
-## Adaptive lot size
-In the app, Strategy > Guard rails has "Risk per trade (% of equity)". When it is above 0 (try 0.5 to 1) the server picks the lot so that a stop-out costs about that % of your equity. Wide stops (volatile markets) get smaller lots, the lot grows as the account grows and shrinks after losses, and it never goes above "Biggest single order". A fixed lot (the "lot" guard) always overrides it. Gold only.
+Install the updated Android build, sign in with the account code and allow notifications when Android requests it. The foreground connection service polls authenticated new-trade events, persists a cursor per user and does not replay historical trades on its first connection. It posts alerts for actual opening fills, not Start presses or proposed signals. A visible ongoing connection notification is expected.
 
-## Import any bot (Strategy tab)
-One button takes .mq5 (compiled by the server), .ex5, .py and .set files. Settings are read from the file: `input` lines in MQL5, top-level UPPER_CASE constants in Python (`LOTS = 0.01  # comment`). Python bots run with the VPS Python (set `pythonPath` in config.json if needed; the bot needs `pip install MetaTrader5`). `ea-tools.js` must sit next to `server.js`.
+Alerts need a working connection and the Android service to remain running. Force-stop prevents delivery until the app is reopened; vendor battery restrictions can also interrupt it. No FCM credentials or native push service have been provisioned. Interrupted connections are retried with backoff; retained events support catch-up, but the queue is finite and long outages can miss older alerts.
 
-## Spread guard and real costs
-`kmonitor.py` (started with the bot) logs the real spread and slippage of every fill to `data/costs.jsonl`; `krun.py` + `kguard.py` refuse NEW orders from Python bots when the spread is above the limit or inside a pause window. Both need `pip install MetaTrader5` on the VPS. The server also writes MT5's WebRequest allowed addresses (127.0.0.1, localhost, 127.0.1.1-10) into `config\common.ini` on start and whenever MT5 is closed.
+The Windows helper connects only to the configured running private terminal and verifies account identity before reading data. It never starts MT5 by auto-discovery and never places trades. Real fills are stored in `users\NAME\data\goldgrid-deals.jsonl`. Analytics use completed position cycles, include partial closes, reversal accounting, commissions, swap and fees, and exclude incomplete/orphan position histories. Days are UTC and breakeven is separate from a win. Histories begin at this update/account activation and the helper queries a rolling 30-day recovery window; running journals are retained for longer analytics.
 
-## Paste any .mq5 bot (runs on the server, no compiling)
-Paste the code (or pick the .mq5) in the Strategy tab. The server reads it and runs it itself (`vps/mql/`). MT5 only places the orders through KanairyEA, so the bot trades like an EA, not like XML rules.
-- Works: OnInit/OnTick/OnTimer/OnDeinit, CTrade, CPositionInfo, CSymbolInfo, CAccountInfo, iMA/iRSI/iATR/iADX/iBands/iMACD/iStochastic/iCCI/iMomentum/iStdDev/iWPR with CopyBuffer, CopyRates/CopyClose etc., MqlRates, MqlTick, structs, classes, enums, arrays, strings, math.
-- Not yet: pending orders, DLL imports, local #include files, templates, multi-dimensional arrays, other symbols (one symbol only).
-- A bot that uses something unsupported is refused with the reason. A .ex5 cannot be read by anything but MT5, so it still runs inside MT5.
-- Update on the VPS: copy the whole `vps` folder (including `mql`), then recompile `mt5/KanairyEA.mq5` in MetaEditor (F7). It gained a "modify stop" command and sends more candles.
+Trade attribution uses Expert-origin opening deals and their position IDs. Reserve each managed terminal/account for GoldGrid. Another EA manually attached to the same broker account may otherwise be indistinguishable without a confirmed unique magic number. The EX5's own internal timeframe cannot be inspected; only chart assignment to M5 is enforced here.
 
-## v3: one code, one EA, one Start button
-- **One code per person.** Run `new-code.bat`, type a name, and it prints a code like `K7M-4QX-9TD`. The person enters only that in the app. No IP, no app key, no PIN. `list-codes.bat` shows everyone's code. Accounts that existed before get a code the first time the server starts, and the first start on a fresh server makes an `owner` account.
-- **The server address is built into the app** (`app/src/main/assets/web/js/lux/host.js`). If your VPS address ever changes, edit that one line and rebuild the app.
-- **The code is never sent.** The app turns it into an id and a signing key and signs every request. 15 wrong codes from one address pauses that address for 10 minutes.
-- **Account setup stays separate:** after entering the code, each person adds their own MT5 login in the Account tab. Each person still gets their own private MT5 and engine on the VPS (up to `maxUsers`, default 10).
-- **One EA for everyone:** `mt5/KanairyEA.mq5` is now a native tick scalper. It trades on every tick inside MT5 and talks to the server once a second. The app's Start button turns trading on; Stop and "Close all and stop" work from the app. No strategies, no imports. Its settings are the EA's inputs (spread limit, burst size, take profit, stop loss, daily loss limit, hours).
-- **Test it first:** MT5 Strategy Tester, XAUUSD, Modelling "Every tick based on real ticks". It runs on its own in the tester.
-- **Demo accounts only** unless you set `allowLive` in the gateway settings.
+## Diagnostics and rollback
+
+Run `node doctor.js` for read-only checks. Run `fix-everything.bat` as Administrator to repair missing files/URLs for **stopped** private terminals and open the app's Windows firewall port. The doctor now reads the actual multi-user ProgramData configuration rather than a stale single-account config. It never kills unrelated terminals or submits broker orders. Running users are reported but not modified. The report is saved to `vps\data\doctor-report.txt`.
+
+If the monitor is missing, install MetaTrader5 into the exact Python selected by `pythonPath`. If an account cannot be verified, check the broker server, password, VPS network and MT5 permissions. If Start is accepted but then fails, read the error in the app/worker console; it must not be treated as a successful trade. If the GoldGrid author requires a DLL or license activation, obtain a supported installation/preset rather than bypassing that requirement.
+
+Existing scheduled startup scripts can start the gateway at Windows sign-in. MT5 is a desktop terminal; do not assume a disconnected or nonexistent Windows session is supported without testing. Do not enable insecure auto-logon merely for this update. A full reboot requires checking the interactive session and reopening the app; trading remains stopped until Start.
+
+To roll back, stop bots and gateway, restore the previous project release and its matching Android build, and restore ProgramData from your secure backup if required. Never run old and new gateways simultaneously against the same portable terminal directories.
+
+## Official MetaTrader references
+
+- [WebRequest URL permissions](https://www.mql5.com/en/docs/network/webrequest)
+- [MQ5 compilation, EX5 execution and shutting down trading applications](https://www.metatrader5.com/en/terminal/help/algotrading/autotrading)

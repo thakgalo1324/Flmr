@@ -148,12 +148,17 @@ final class Bridge {
         String u = url == null ? "" : url.trim();
         while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
         if (!u.isEmpty() && !u.startsWith("http://") && !u.startsWith("https://")) u = "http://" + u;
-        Cfg.put(act, "vps_url", u);
-        if (key != null && !key.trim().isEmpty()) {
-            Vault.put(act, "vpskey", key.trim());
-            // A different app key means the saved sign-in no longer matches, so sign in again.
-            Cfg.put(act, "vps_user", "");
-            Vault.put(act, "userkey", "");
+        synchronized (SignedVpsClient.ACCOUNT_LOCK) {
+            boolean newKey = key != null && !key.trim().isEmpty();
+            if (!u.equals(Cfg.s(act, "vps_url", "")) || newKey) TradeNotifications.accountChanging(act);
+            Cfg.put(act, "vps_url", u);
+            if (newKey) {
+                Vault.put(act, "vpskey", key.trim());
+                // A different app key means the saved sign-in no longer matches, so sign in again.
+                Cfg.put(act, "vps_user", "");
+                Cfg.put(act, "vps_code", "");
+                Vault.put(act, "userkey", "");
+            }
         }
     }
 
@@ -177,8 +182,12 @@ final class Bridge {
         String n = name == null ? "" : name.trim().toLowerCase(java.util.Locale.ROOT);
         String k = deriveUserKey(t, n, pin == null ? "" : pin);
         if (n.isEmpty() || k.isEmpty()) return;
-        Cfg.put(act, "vps_user", n);
-        Vault.put(act, "userkey", k);
+        synchronized (SignedVpsClient.ACCOUNT_LOCK) {
+            TradeNotifications.accountChanging(act);
+            Cfg.put(act, "vps_user", n);
+            Cfg.put(act, "vps_code", "");
+            Vault.put(act, "userkey", k);
+        }
     }
 
     /** One code like K7M-4QX-9TD. The app derives an id and a signing key from it. The code itself is never sent. */
@@ -189,9 +198,13 @@ final class Bridge {
         if (!c.matches("[A-HJ-NP-Z0-9]{9}")) return false;
         try {
             String id = sha256hex("kanairy-id:" + c).substring(0, 16);
-            Cfg.put(act, "vps_user", id);
-            Cfg.put(act, "vps_code", c.substring(0, 3) + "-" + c.substring(3, 6) + "-" + c.substring(6, 9));
-            Vault.put(act, "userkey", sha256hex("kanairy-key:" + c));
+            synchronized (SignedVpsClient.ACCOUNT_LOCK) {
+                TradeNotifications.accountChanging(act);
+                Cfg.put(act, "vps_user", id);
+                Cfg.put(act, "vps_code", c.substring(0, 3) + "-" + c.substring(3, 6) + "-" + c.substring(6, 9));
+                Vault.put(act, "userkey", sha256hex("kanairy-key:" + c));
+            }
+            // Do not start notifications for a merely well-formed code. GET /api/me must validate it first.
             return true;
         } catch (Exception e) { return false; }
     }
@@ -199,9 +212,25 @@ final class Bridge {
     @JavascriptInterface
     public void clearUser(String t) {
         if (!ok(t)) return;
-        Cfg.put(act, "vps_user", "");
-        Cfg.put(act, "vps_code", "");
-        Vault.put(act, "userkey", "");
+        synchronized (SignedVpsClient.ACCOUNT_LOCK) {
+            TradeNotifications.accountChanging(act);
+            Cfg.put(act, "vps_user", "");
+            Cfg.put(act, "vps_code", "");
+            Vault.put(act, "userkey", "");
+        }
+    }
+
+    /** Call after successful /api/me; disabling immediately stops the receiver and removes its alerts. */
+    @JavascriptInterface
+    public void notifications(String t, boolean enabled) {
+        if (!ok(t)) return;
+        synchronized (SignedVpsClient.ACCOUNT_LOCK) {
+            SignedVpsClient.Identity identity = SignedVpsClient.snapshot(act);
+            if (identity == null) return;
+            TradeNotifications.setEnabled(act, identity, enabled);
+            if (!enabled) TradeNotifications.stopAndClear(act);
+        }
+        if (enabled) act.refreshTradeNotifications();
     }
 
     /** Text shared to Kanairy from another app (Share, then Kanairy). Handed over once. */
@@ -228,47 +257,20 @@ final class Bridge {
     @JavascriptInterface
     public void vps(String t, final int id, final String method, final String path, final String body) {
         if (!ok(t)) return;
+        final SignedVpsClient.Identity identity = SignedVpsClient.snapshot(act);
         new Thread(() -> {
             int status = 0;
             String text = "";
             try {
-                String base = Cfg.s(act, "vps_url", "");
-                String key = Vault.get(act, "userkey");
-                String user = Vault.has(act, "userkey") ? Cfg.s(act, "vps_user", "") : "";
-                if (base.isEmpty() || key.isEmpty()) throw new IllegalStateException("not configured");
-                String b = body == null ? "" : body;
-                String ts = String.valueOf(System.currentTimeMillis());
-                byte[] nb = new byte[6];
-                new java.security.SecureRandom().nextBytes(nb);
-                StringBuilder nsb = new StringBuilder();
-                for (byte x : nb) nsb.append(String.format("%02x", x));
-                String nonce = nsb.toString();
-                javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
-                mac.init(new javax.crypto.spec.SecretKeySpec(key.getBytes("UTF-8"), "HmacSHA256"));
-                byte[] raw = mac.doFinal((ts + "\n" + nonce + "\n" + method + "\n" + path + "\n" + b).getBytes("UTF-8"));
-                StringBuilder sig = new StringBuilder();
-                for (byte x : raw) sig.append(String.format("%02x", x));
-                HttpURLConnection c = (HttpURLConnection) new URL(base + path).openConnection();
-                c.setConnectTimeout(8000);
-                c.setReadTimeout(10000);
-                c.setRequestMethod(method);
-                c.setRequestProperty("X-Ts", ts);
-                c.setRequestProperty("X-Nonce", nonce);
-                c.setRequestProperty("X-Sig", sig.toString());
-                if (!user.isEmpty()) c.setRequestProperty("X-Id", user);
-                c.setRequestProperty("Content-Type", "application/json");
-                if (!b.isEmpty()) {
-                    c.setDoOutput(true);
-                    c.getOutputStream().write(b.getBytes("UTF-8"));
-                }
-                status = c.getResponseCode();
-                InputStream in = status < 400 ? c.getInputStream() : c.getErrorStream();
-                if (in != null) {
-                    ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                    byte[] buf = new byte[8192];
-                    int n, total = 0;
-                    while ((n = in.read(buf)) > 0 && total < 2_000_000) { bo.write(buf, 0, n); total += n; }
-                    text = bo.toString("UTF-8");
+                SignedVpsClient.Result response = SignedVpsClient.request(identity, method, path, body, null);
+                synchronized (SignedVpsClient.ACCOUNT_LOCK) {
+                    if (!SignedVpsClient.isCurrent(act, identity)) throw new IllegalStateException("account changed");
+                    status = response.status;
+                    text = response.text;
+                    if ("GET".equals(method) && "/api/me".equals(path) && status == 200
+                            && new JSONObject(text).optBoolean("ok", false)) {
+                        if (TradeNotifications.acceptValidation(act, identity)) act.refreshTradeNotifications();
+                    }
                 }
             } catch (Exception e) {
                 status = 0;
@@ -276,8 +278,15 @@ final class Bridge {
             }
             final int st = status;
             final String tx = text;
-            web.post(() -> web.evaluateJavascript("window.__vpsCb(" + id + "," + st + "," + JSONObject.quote(tx) + ")", null));
-        }).start();
+            web.post(() -> {
+                if (!ok(t)) return;
+                synchronized (SignedVpsClient.ACCOUNT_LOCK) {
+                    boolean current = SignedVpsClient.isCurrent(act, identity);
+                    web.evaluateJavascript("window.__vpsCb(" + id + "," + (current ? st : 0) + ","
+                            + JSONObject.quote(current ? tx : "account changed") + ")", null);
+                }
+            });
+        }, "vps-bridge").start();
     }
 
     @JavascriptInterface
