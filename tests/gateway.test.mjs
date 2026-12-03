@@ -48,7 +48,7 @@ test('gateway provisions ten isolated GoldGrid M5 accounts and never falls back 
     assert.equal((await signed(owner.code, 'GET', '/api/account/delete')).status, 404);
     const noCredentials = await signed(owner.code, 'POST', '/api/run', { on: true }); assert.equal(noCredentials.data.ok, false);
     const login = await signed(owner.code, 'POST', '/api/login', { login: '1234', server: 'Demo', password: 'test-password', symbol: 'XAUUSD', tf: 'M1' });
-    assert.equal(login.data.ok, true); assert.equal(login.data.tf, 'M5');
+    assert.equal(login.data.ok, true); assert.equal(login.data.tf, 'M5'); assert.equal(login.data.verified, false); assert.equal(login.data.conn, false);
     const injection = await signed(owner.code, 'POST', '/api/login', { login: '1234', server: 'Demo\n[Experts]', password: 'pw', symbol: 'XAUUSD' }); assert.equal(injection.data.ok, false);
     const second = users.find(u => u.name === 'user2');
     let other;
@@ -62,7 +62,7 @@ test('gateway provisions ten isolated GoldGrid M5 accounts and never falls back 
       assert.match(config, /https:\/\/127\.0\.1\.10/); assert.match(config, /Enabled=0/);
     }
     const folder = path.join(home, 'users', 'owner', 'data'), state = JSON.parse(fs.readFileSync(path.join(folder, 'state.json')));
-    fs.writeFileSync(path.join(folder, 'monitor.json'), JSON.stringify({ up: true, at: Date.now() / 1000, login: '1234', server: 'Demo', symbol: 'XAUUSD', tradeMode: 0, pos: [] }));
+    fs.writeFileSync(path.join(folder, 'monitor.json'), JSON.stringify({ up: true, at: Date.now() / 1000, login: '1234', server: 'Demo', symbol: 'XAUUSD', tradeMode: 0, accountTradeAllowed: true, pos: [] }));
     await signed(owner.code, 'GET', '/api/status'); // initialize notification baseline with no history
     const time = Math.max(Date.now(), state.trackingFrom + 1);
     const deal = { login: '1234', server: 'Demo', symbol: 'XAUUSD', expert: true, ticket: '1', pos: 'test1', time, entry: 0, type: 0, volume: 0.1, price: 2000, profit: 0, commission: -1, swap: 0, fee: 0 };

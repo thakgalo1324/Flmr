@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readJson, provisionTerminal, requiredUrls, iniText, EA_NAME, sha256 } from './goldgrid.js';
 const DIR = path.dirname(fileURLToPath(import.meta.url)), WIN = process.platform === 'win32';
+const POWERSHELL = WIN ? path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell';
 const HOME = process.env.KANAIRY_HOME || (WIN ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'Kanairy') : path.join(os.homedir(), '.kanairy'));
 const FIX = process.argv.includes('--fix'), lines = [];
 let failures = 0;
@@ -29,7 +30,7 @@ for (const [name] of Object.entries(users)) {
   let running = false, inspected = !WIN;
   if (WIN && terminal) {
     const quoted = terminal.replace(/'/g, "''");
-    const result = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(@(Get-CimInstance Win32_Process -Filter \"Name='terminal64.exe'\" | Where-Object { $_.ExecutablePath -ieq '${quoted}' })).Count`]);
+    const result = await run(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `(@(Get-CimInstance Win32_Process -Filter \"Name='terminal64.exe'\" | Where-Object { $_.ExecutablePath -ieq '${quoted}' })).Count`]);
     running = result.ok && Number(result.out.trim()) > 0; inspected = result.ok;
     if (!result.ok) say('FAIL', `[${name}] cannot inspect terminal processes: ${result.err}`);
   }

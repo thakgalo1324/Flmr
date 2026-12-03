@@ -12,6 +12,7 @@ import { EA_NAME, TIMEFRAME, atomicJson, readJson, provisionTerminal, mergedUrls
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const HOME = process.env.KANAIRY_HOME || DIR, DATA = path.join(HOME, 'data');
 const WIN = process.platform === 'win32';
+const POWERSHELL = WIN ? path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell';
 fs.mkdirSync(DATA, { recursive: true });
 const CFG = path.join(HOME, 'config.json'), STATE = path.join(DATA, 'state.json');
 const SECRET = path.join(DATA, 'secrets.json'), INI = path.join(DATA, 'goldgrid-start.ini');
@@ -27,7 +28,7 @@ S.tf = TIMEFRAME;
 S.ea = { mode: 'goldgrid', engine: 'mt5', lang: 'ex5', name: EA_NAME, state: 'pending' };
 S.feed = Array.isArray(S.feed) ? S.feed : []; S.events = Array.isArray(S.events) ? S.events : [];
 if (!S.trackingFrom) { S.trackingFrom = Date.now(); S.feed = []; S.events = []; S.dealKeys = []; S.historyInitialized = false; }
-const L = { run: false, starting: false, closing: false, idleStarting: false, up: false, error: '', revision: 0, busy: Promise.resolve(), child: null, monitor: null, shutting: false };
+const L = { run: false, starting: false, closing: false, idleStarting: false, up: false, stopped: false, error: '', revision: 0, busy: Promise.resolve(), child: null, monitor: null, shutting: false };
 const save = () => atomicJson(STATE, S);
 const log = (...s) => console.log(new Date().toISOString(), ...s);
 function event(k, text, extra = {}, notify = false) {
@@ -53,12 +54,17 @@ function secret(plain) {
 const psq = s => String(s).replace(/'/g, "''");
 const match = () => `Get-CimInstance Win32_Process -Filter \"Name='terminal64.exe'\" | Where-Object { $_.ExecutablePath -ieq '${psq(cfg.mt5Path)}' }`;
 const exec = (cmd, args, timeout = 20000) => new Promise((resolve, reject) => {
-  execFile(cmd, args, { timeout, windowsHide: true, maxBuffer: 2e6 }, (err, out, stderr) => err ? reject(new Error(String(stderr || err.message).trim())) : resolve(String(out).trim()));
+  execFile(cmd, args, { timeout, windowsHide: true, maxBuffer: 2e6 }, (err, out, stderr) => {
+    if (!err) return resolve(String(out).trim());
+    const detail = String(stderr || out || '').trim();
+    const code = err.code == null ? 'unknown' : String(err.code);
+    reject(new Error(detail || `${path.basename(cmd)} failed (exit ${code}). Check that Windows PowerShell and the Windows process-management service are available to the gateway account.`));
+  });
 });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function terminalUp() {
   if (!WIN || !cfg.mt5Path) return false;
-  return Number(await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(${match()} | Measure-Object).Count`])) > 0;
+  return Number(await exec(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `(${match()} | Measure-Object).Count`], 3500)) > 0;
 }
 function stopMonitor() {
   const child = L.monitor; L.monitor = null;
@@ -67,10 +73,10 @@ function stopMonitor() {
 async function killTerminal() {
   stopMonitor();
   atomicJson(path.join(DATA, 'monitor.json'), { up: false, at: Date.now() / 1000, err: 'Terminal stopped', login: S.login, server: S.server, symbol: S.symbol });
-  if (!WIN) { L.up = false; return; }
+  if (!WIN) { L.up = false; L.stopped = true; return; }
   if (!cfg.mt5Path || cfg.portable !== true) throw new Error('Refusing to stop a non-private MT5 terminal. Use the multi-user gateway.');
-  await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', `${match()} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop }`]);
-  for (let n = 0; n < 12; n++) { if (!(await terminalUp())) { L.up = false; return; } await sleep(250); }
+  await exec(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `${match()} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop }`], 3500);
+  for (let n = 0; n < 12; n++) { if (!(await terminalUp())) { L.up = false; L.stopped = true; return; } await sleep(250); }
   throw new Error('MT5 is still running. Stop was not confirmed; check the VPS process permissions.');
 }
 function install() {
@@ -136,7 +142,7 @@ async function spawnTerminal(trade, rev, attach = trade) {
   if (rev !== L.revision) return false;
   if (!WIN) throw new Error('MT5 execution requires the Windows VPS. No trading process was started on this sandbox.');
   if (!fs.existsSync(cfg.mt5Path)) throw new Error('Your private MT5 copy is not ready. Wait for provisioning or run fix-everything.bat.');
-  await killTerminal();
+  if (!L.stopped) await killTerminal();
   if (rev !== L.revision) return false;
   install(); writeStart(trade, attach);
   try { fs.unlinkSync(path.join(DATA, 'monitor.json')); } catch { /* no snapshot */ }
@@ -144,26 +150,32 @@ async function spawnTerminal(trade, rev, attach = trade) {
   await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
   L.child = child; child.unref();
   if (rev !== L.revision) { await killTerminal(); return false; }
-  L.up = true; startMonitor();
+  L.up = true; L.stopped = false; startMonitor();
   // Startup config contains the broker password. Unique inode/name is not reused until terminal restart.
   const birth = fs.statSync(INI).mtimeMs;
   setTimeout(() => { try { if (fs.statSync(INI).mtimeMs === birth) fs.unlinkSync(INI); } catch { /* gone */ } }, 90000).unref();
   return true;
 }
+function validateAccount(m) {
+  if (!Number.isInteger(Number(m.tradeMode))) throw new Error('The monitor did not verify the account type. Update the monitor before starting.');
+  if (Number(m.tradeMode) === 2 && cfg.allowLive !== true) throw new Error('This is a real-money account. Live trading is disabled in gateway.json (allowLive=false). Test on demo first.');
+  if (m.accountTradeAllowed !== true) throw new Error('This broker account does not permit expert trading. Check the password and broker permissions.');
+}
 async function verifyAccount(rev) {
+  // Reuse a fresh, identity-matched idle connection prepared after saving credentials.
+  const alreadyUp = snapshot();
+  if (alreadyUp.up) { validateAccount(alreadyUp); return true; }
   if (!(await spawnTerminal(false, rev))) return false;
-  for (let n = 0; n < 60 && rev === L.revision; n++) {
+  for (let n = 0; n < 18 && rev === L.revision; n++) {
     const m = snapshot();
     if (m.up) {
-      if (!Number.isInteger(Number(m.tradeMode))) throw new Error('The monitor did not verify the account type. Update the monitor before starting.');
-      if (Number(m.tradeMode) === 2 && cfg.allowLive !== true) throw new Error('This is a real-money account. Live trading is disabled in gateway.json (allowLive=false). Test on demo first.');
-      if (m.accountTradeAllowed !== true) throw new Error('This broker account does not permit expert trading. Check the password and broker permissions.');
+      validateAccount(m);
       return true;
     }
     await sleep(1000);
   }
   if (rev !== L.revision) return false;
-  throw new Error('Could not verify your broker account. ' + (snapshot().err || L.error || 'Check MT5 login, Python MetaTrader5 installation and the VPS network.'));
+  throw new Error('Could not verify your broker account within 18 seconds. ' + (snapshot().err || L.error || 'Check the broker login, server name, Python MetaTrader5 installation and VPS network.'));
 }
 const enqueue = fn => { const next = L.busy.then(fn, fn); L.busy = next.catch(() => {}); return next; };
 function credentialsReady() {
@@ -172,6 +184,7 @@ function credentialsReady() {
 function requestStart() {
   credentialsReady();
   if (L.closing) throw new Error('Close all is still in progress. Wait for the broker result.');
+  if (L.idleStarting) throw new Error('MT5 is signing in with your saved broker account. Wait until Live shows MT5 ready; you do not need to enter the login again.');
   if (L.starting || L.run) return { ok: true, run: L.run, starting: L.starting };
   const rev = ++L.revision; L.starting = true; L.run = false; L.error = '';
   event('sys', `Starting ${EA_NAME} on ${S.symbol} ${TIMEFRAME}`);
@@ -181,7 +194,7 @@ function requestStart() {
       ingest(); S.historyInitialized = true; save();
       if (!(await spawnTerminal(true, rev)) || rev !== L.revision) return;
       // Monitor identity checks must pass again after enabling the EA.
-      for (let n = 0; n < 60 && rev === L.revision; n++) {
+      for (let n = 0; n < 18 && rev === L.revision; n++) {
         const m = snapshot();
         if (m.up) {
           if (Number(m.tradeMode) === 2 && !cfg.allowLive) throw new Error('Unexpected real-money account after restart; stopping terminal.');
@@ -190,7 +203,7 @@ function requestStart() {
         }
         await sleep(1000);
       }
-      if (rev === L.revision) throw new Error('MT5 started but account telemetry could not be verified. The terminal has been stopped.');
+      if (rev === L.revision) throw new Error('MT5 did not verify the active account within 18 seconds. The terminal has been stopped.');
     } catch (e) {
       if (rev === L.revision) {
         L.error = String(e.message); L.run = false; L.starting = false;
@@ -201,22 +214,46 @@ function requestStart() {
   });
   return { ok: true, run: false, starting: true };
 }
-async function requestStop() {
+async function requestStop(warm = true) {
   ++L.revision; L.starting = false; L.idleStarting = false;
   // Do not wait for an account verification timeout; cancellation changes revision immediately.
   await killTerminal(); L.run = false; L.error = '';
-  event('sys', 'EA stopped. Existing broker positions and pending orders remain; broker-side SL/TP stay active.');
-  return { ok: true, run: false, starting: false };
+  event('sys', 'GoldGrid stopped. MT5 will stay connected in idle mode; existing positions and broker-side SL/TP remain.');
+  const prepared = warm && WIN && S.login && S.hasPw && secret() ? launchIdle() : {};
+  return { ok: true, run: false, starting: false, ...prepared };
 }
 function launchIdle() {
   credentialsReady();
-  if (L.run || L.starting || L.idleStarting) return { ok: true, run: L.run, starting: L.starting };
-  const rev = ++L.revision; L.idleStarting = true;
+  if (L.run || L.starting || L.idleStarting) return { ok: true, run: L.run, starting: L.starting, idleStarting: L.idleStarting };
+  const rev = ++L.revision; L.idleStarting = true; L.error = '';
   enqueue(async () => {
-    try { await spawnTerminal(false, rev); } catch (e) { if (rev === L.revision) L.error = e.message; }
-    finally { if (rev === L.revision) L.idleStarting = false; }
+    try {
+      if (!(await verifyAccount(rev)) || rev !== L.revision) return;
+      L.error = '';
+      event('sys', 'MT5 account is connected and verified. GoldGrid is installed on M5 and remains stopped until Start.');
+    } catch (e) {
+      if (rev === L.revision) {
+        L.error = String(e.message);
+        try { await killTerminal(); } catch (stopError) { L.error += ' Stop failed: ' + stopError.message; }
+        event('sys', L.error);
+      }
+    } finally { if (rev === L.revision) L.idleStarting = false; }
   });
   return { ok: true, run: false, starting: false, idleStarting: true };
+}
+async function waitForIdleReady(rev, timeoutMs = 18000) {
+  const deadline = Date.now() + timeoutMs;
+  while (rev === L.revision && L.idleStarting && Date.now() < deadline) await sleep(100);
+  if (rev !== L.revision) throw new Error('MT5 sign-in was interrupted. Save the broker login again.');
+  if (L.idleStarting) {
+    await requestStop(false);
+    L.error = 'The VPS did not verify MT5 within 18 seconds. Check the broker login, password, server name and VPS connection; do not log into MT5 on the VPS manually.';
+    event('sys', L.error);
+    throw new Error(L.error);
+  }
+  if (L.error) throw new Error(L.error);
+  if (!snapshot().up) throw new Error('MT5 did not confirm the saved broker account. Check the broker login and server name.');
+  return true;
 }
 let journalCache = { size: -1, time: -1, deals: [] };
 function accountDeals() {
@@ -247,8 +284,8 @@ function currentStatus() {
   ingest(); const m = snapshot(), a = analytics(accountDeals()), day = new Date().toISOString().slice(0, 10);
   const today = a.series.find(r => r.day === day) || { wins: 0, losses: 0, breakeven: 0, netPnl: 0 };
   const todayOpens = accountDeals().filter(d => [0, 2].includes(Number(d.entry)) && new Date(Number(d.time)).toISOString().slice(0, 10) === day).length;
-  const state = L.starting ? 'Starting MT5 and verifying broker account…' : L.run ? '' : 'GoldGrid is installed on M5. Press Start to enable it.';
-  return { run: L.run, starting: L.starting, closing: L.closing, conn: m.up, mt5Up: L.up, sym: S.symbol, tf: TIMEFRAME,
+  const state = L.starting ? 'Starting MT5 and verifying broker account…' : L.idleStarting ? 'Signing into MT5 with your saved broker login…' : L.run ? '' : m.up ? 'MT5 is ready. Press Start to enable GoldGrid.' : 'GoldGrid is installed on M5. Waiting for the saved MT5 account to connect.';
+  return { run: L.run, starting: L.starting, idleStarting: L.idleStarting, closing: L.closing, conn: m.up, mt5Up: L.up, sym: S.symbol, tf: TIMEFRAME,
     age: m.at ? Math.round(Date.now() / 1000 - m.at) : -1,
     bid: m.bid || 0, ask: m.ask || 0, bal: m.balance || 0, eq: m.equity || 0, spread: m.spread || 0,
     pos: m.up && Array.isArray(m.pos) ? m.pos : [], pendingOrders: m.up ? (m.orders || []).length : null,
@@ -261,7 +298,7 @@ function currentStatus() {
 }
 async function closeAll() {
   if (L.closing) return { ok: true, run: false, closing: true };
-  await requestStop(); credentialsReady();
+  await requestStop(false); credentialsReady();
   const rev = ++L.revision; L.closing = true;
   enqueue(async () => {
     try {
@@ -324,7 +361,7 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === '/api/kill') return send(res, 200, await closeAll());
     if (u.pathname === '/api/launch') return send(res, 200, launchIdle());
     if (u.pathname === '/api/login') {
-      await requestStop();
+      await requestStop(false);
       if (j.clear) {
         S.login = ''; S.server = ''; S.hasPw = false;
         S.feed = []; S.events = []; S.dealKeys = []; S.historyInitialized = false; S.trackingFrom = Date.now();
@@ -341,7 +378,14 @@ const server = http.createServer(async (req, res) => {
         }
         S.login = login; S.server = host; S.symbol = symbol; S.hasPw = !!secret();
       }
-      S.tf = TIMEFRAME; save(); install(); return send(res, 200, { ok: true, engine: EA_NAME, tf: TIMEFRAME });
+      S.tf = TIMEFRAME; save(); install();
+      const ready = WIN && S.login && S.hasPw && secret() ? launchIdle() : { ok: true, idleStarting: false };
+      const rev = L.revision;
+      if (ready.idleStarting) await waitForIdleReady(rev);
+      const verified = WIN && snapshot().up;
+      return send(res, 200, { ok: true, engine: EA_NAME, tf: TIMEFRAME, verified, conn: verified, idleStarting: false,
+        info: { login: S.login, server: S.server, symbol: S.symbol, tf: TIMEFRAME, hasPw: !!S.hasPw,
+          allowLive: !!cfg.allowLive, mt5Ready: !!cfg.mt5Path && fs.existsSync(cfg.mt5Path), portable: !!cfg.portable } });
     }
     // Legacy import/signal/XML APIs are disabled; they must not activate a second engine.
     if (/^\/api\/(ea|signal|strategy|cfg|filter)/.test(u.pathname)) return send(res, 410, { ok: false, error: 'This build uses the bundled GoldGrid EA on M5 only.' });
@@ -352,13 +396,16 @@ server.requestTimeout = 90000;
 server.on('error', e => { log('Worker API error:', e.message); process.exitCode = 1; });
 // Fail closed after upgrades or worker crashes: do not restore old trading state on restart.
 try { await killTerminal(); install(); } catch (e) { L.error = e.message; log('Setup:', e.message); }
-server.listen(cfg.appPort, cfg.appHost, () => log(`${EA_NAME} ${TIMEFRAME} controller on ${cfg.appHost}:${cfg.appPort}. Trading is stopped.`));
+server.listen(cfg.appPort, cfg.appHost, () => {
+  log(`${EA_NAME} ${TIMEFRAME} controller on ${cfg.appHost}:${cfg.appPort}. Trading is stopped.`);
+  if (WIN && S.login && S.server && S.hasPw && secret()) launchIdle();
+});
 const timer = setInterval(async () => {
   try {
     ingest();
     if ((L.run || L.starting || L.idleStarting) && !L.monitor && L.up) startMonitor();
     if (WIN && L.up && !(await terminalUp())) {
-      L.up = false;
+      L.up = false; L.stopped = true;
       if (L.run) { L.run = false; L.error = 'MT5 exited. Trading stopped; press Start after checking the VPS.'; event('sys', L.error); }
     }
     if (!L.up && !L.starting && !L.idleStarting) install();

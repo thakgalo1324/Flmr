@@ -13,6 +13,7 @@ import { execFile, spawn } from 'node:child_process';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
+const POWERSHELL = WIN ? path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell';
 const HOME = process.env.KANAIRY_HOME || (WIN ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'Kanairy') : path.join(os.homedir(), '.kanairy'));
 const GW_FILE = path.join(HOME, 'gateway.json'), USERS_FILE = path.join(HOME, 'users.json');
 fs.mkdirSync(path.join(HOME, 'users'), { recursive: true });
@@ -135,7 +136,7 @@ const psq = x => String(x).replace(/'/g, "''");
 function killUserMt5(name, cb) {
   if (!WIN) return cb && cb();
   const exe = path.join(mt5Dir(name), 'terminal64.exe');
-  execFile('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='terminal64.exe'" | Where-Object { $_.ExecutablePath -ieq '${psq(exe)}' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`], () => cb && cb());
+  execFile(POWERSHELL, ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='terminal64.exe'" | Where-Object { $_.ExecutablePath -ieq '${psq(exe)}' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`], () => cb && cb());
 }
 
 // ---------- auth ----------

@@ -53,6 +53,26 @@ test('run rejection on HTTP 200 is an error, not an optimistic state change', as
   assert.deepEqual(h.errors, ['MT5 account mismatch']);
 });
 
+test('broker login reports success only after the VPS verifies the saved MT5 account', async () => {
+  const h = await bridge(); await h.ready(status({ conn: false }));
+  const pending = h.B.saveLogin('222', 'Broker-Demo', 'secret', 'XAUUSD');
+  const request = await h.reply('/api/login', { ok: true, verified: true, conn: true, info: { login: '222', server: 'Broker-Demo', symbol: 'XAUUSD', hasPw: true } });
+  assert.equal(request.body.login, '222'); assert.equal(request.body.password, 'secret');
+  assert.equal(await pending, true);
+  assert.equal(h.B.status().conn, true);
+  assert.equal(h.B.info().login, '222');
+  assert.equal(h.errors.length, 0);
+});
+
+test('saved credentials without MT5 verification are not presented as ready', async () => {
+  const h = await bridge(); await h.ready(status({ conn: false, info: { login: '', hasPw: false } }));
+  const pending = h.B.saveLogin('222', 'Broker-Demo', 'secret', 'XAUUSD');
+  await h.reply('/api/login', { ok: true, verified: false, conn: false });
+  assert.equal(await pending, false);
+  assert.equal(h.B.status().conn, false);
+  assert.match(h.errors[0], /did not verify MT5/);
+});
+
 test('run keeps server starting distinct from actual running and allows cancel', async () => {
   const h = await bridge(); await h.ready();
   const pending = h.B.run(true);

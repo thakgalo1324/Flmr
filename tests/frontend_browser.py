@@ -76,19 +76,30 @@ def main():
             assert page.locator('.trio > div:nth-child(2) b').inner_text() == '33%'
             checks += 1
 
+            # Broker credentials trigger an idle MT5 login; Start must wait for verified readiness.
+            page.evaluate('mock.state.conn=false;mock.state.idleStarting=true')
+            page.wait_for_timeout(80)
+            refresh(page)
+            assert crown.get_attribute('aria-disabled') == 'true'
+            assert 'Signing in to MT5' in page.locator('.hint').inner_text()
+            page.evaluate('mock.state.conn=true;mock.state.idleStarting=false')
+            refresh(page)
+            assert crown.get_attribute('aria-disabled') == 'false'
+            checks += 1
+
             # A short press must retain the existing hold-to-start safety mechanic.
             crown.dispatch_event('pointerdown'); page.wait_for_timeout(120); crown.dispatch_event('pointerup')
             assert page.evaluate('mock.pending.length') == 0
             crown.dispatch_event('pointerdown')
             page.wait_for_function('mock.pending.length===1')
             assert crown.get_attribute('aria-disabled') == 'true'
-            assert crown.locator('b').inner_text() == 'Pending'
+            assert crown.locator('b').inner_text() == 'Wait'
             assert page.locator('#toast').inner_text() != 'Started'
             crown.dispatch_event('pointerdown'); crown.dispatch_event('keydown', {'key': 'Enter'})
             assert page.evaluate('mock.pending.length') == 1
             action(page, {'ok': True, 'run': False, 'starting': True})
-            assert crown.locator('b').inner_text() == 'Stop'
-            assert 'Pending' in page.locator('.hint').inner_text()
+            assert crown.locator('b').inner_text() == 'Starting'
+            assert 'Starting GoldGridscalpingMT5' in page.locator('.hint').inner_text()
             assert 'M5' in page.locator('.hint').inner_text()
             checks += 1
 
