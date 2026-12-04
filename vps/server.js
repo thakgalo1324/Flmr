@@ -52,19 +52,21 @@ function secret(plain) {
   } catch { return ''; }
 }
 const psq = s => String(s).replace(/'/g, "''");
-const match = () => `Get-CimInstance Win32_Process -Filter \"Name='terminal64.exe'\" | Where-Object { $_.ExecutablePath -ieq '${psq(cfg.mt5Path)}' }`;
+const match = () => `Get-Process -Name terminal64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq '${psq(cfg.mt5Path)}' }`;
 const exec = (cmd, args, timeout = 20000) => new Promise((resolve, reject) => {
   execFile(cmd, args, { timeout, windowsHide: true, maxBuffer: 2e6 }, (err, out, stderr) => {
     if (!err) return resolve(String(out).trim());
     const detail = String(stderr || out || '').trim();
-    const code = err.code == null ? 'unknown' : String(err.code);
-    reject(new Error(detail || `${path.basename(cmd)} failed (exit ${code}). Check that Windows PowerShell and the Windows process-management service are available to the gateway account.`));
+    const reason = err.killed ? `timed out after ${timeout} ms${err.signal ? ` (signal ${err.signal})` : ''}`
+      : err.code == null ? `was terminated${err.signal ? ` (signal ${err.signal})` : ''}`
+      : `failed (exit ${String(err.code)})`;
+    reject(new Error(detail || `${path.basename(cmd)} ${reason}. Check that the gateway account can access the private MT5 process.`));
   });
 });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function terminalUp() {
   if (!WIN || !cfg.mt5Path) return false;
-  return Number(await exec(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `(${match()} | Measure-Object).Count`], 3500)) > 0;
+  return Number(await exec(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `(${match()} | Measure-Object).Count`], 10000)) > 0;
 }
 function stopMonitor() {
   const child = L.monitor; L.monitor = null;
@@ -75,7 +77,20 @@ async function killTerminal() {
   atomicJson(path.join(DATA, 'monitor.json'), { up: false, at: Date.now() / 1000, err: 'Terminal stopped', login: S.login, server: S.server, symbol: S.symbol });
   if (!WIN) { L.up = false; L.stopped = true; return; }
   if (!cfg.mt5Path || cfg.portable !== true) throw new Error('Refusing to stop a non-private MT5 terminal. Use the multi-user gateway.');
-  await exec(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `${match()} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop }`], 3500);
+  if (L.stopped) { L.up = false; return; }
+  const owned = L.child;
+  if (owned?.pid) {
+    if (owned.exitCode === null) {
+      try { owned.kill(); } catch (e) { throw new Error(`Could not stop this worker's private MT5 process (${e.message}).`); }
+      const exited = owned.exitCode !== null || await Promise.race([
+        new Promise(resolve => owned.once('exit', () => resolve(true))), sleep(5000).then(() => false)
+      ]);
+      if (!exited) throw new Error(`Could not stop this worker's private MT5 process (PID ${owned.pid}) within 5 seconds.`);
+    }
+    L.child = null; L.up = false; L.stopped = true; return;
+  }
+  if (!(await terminalUp())) { L.up = false; L.stopped = true; return; }
+  await exec(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `${match()} | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction Stop }`], 12000);
   for (let n = 0; n < 12; n++) { if (!(await terminalUp())) { L.up = false; L.stopped = true; return; } await sleep(250); }
   throw new Error('MT5 is still running. Stop was not confirmed; check the VPS process permissions.');
 }

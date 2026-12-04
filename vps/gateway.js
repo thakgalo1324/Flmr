@@ -136,7 +136,7 @@ const psq = x => String(x).replace(/'/g, "''");
 function killUserMt5(name, cb) {
   if (!WIN) return cb && cb();
   const exe = path.join(mt5Dir(name), 'terminal64.exe');
-  execFile(POWERSHELL, ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='terminal64.exe'" | Where-Object { $_.ExecutablePath -ieq '${psq(exe)}' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`], () => cb && cb());
+  execFile(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `Get-Process -Name terminal64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq '${psq(exe)}' } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction Stop }`], { timeout: 12000, windowsHide: true }, () => cb && cb());
 }
 
 // ---------- auth ----------

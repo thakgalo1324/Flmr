@@ -30,7 +30,7 @@ for (const [name] of Object.entries(users)) {
   let running = false, inspected = !WIN;
   if (WIN && terminal) {
     const quoted = terminal.replace(/'/g, "''");
-    const result = await run(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `(@(Get-CimInstance Win32_Process -Filter \"Name='terminal64.exe'\" | Where-Object { $_.ExecutablePath -ieq '${quoted}' })).Count`]);
+    const result = await run(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `(@(Get-Process -Name terminal64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq '${quoted}' })).Count`]);
     running = result.ok && Number(result.out.trim()) > 0; inspected = result.ok;
     if (!result.ok) say('FAIL', `[${name}] cannot inspect terminal processes: ${result.err}`);
   }

@@ -18,7 +18,7 @@ This record describes checks run in the Manus sandbox for this source update. Al
 - No full APK build, signed release APK, install-on-device test or Play Store submission was performed.
 - No live deployment or access to the Windows VPS was available; the upgrade guide has not been executed against production data.
 - No Windows MT5/demo-broker launch or trade was performed. MT5's Python bridge is Windows-specific and cannot be exercised here.
-- The absolute PowerShell path, CIM/WMI process lookup, and automatic idle-terminal warm-up are Windows-only changes and have not been exercised on the target VPS. Confirm these on a demo account before relying on live startup.
+- The absolute PowerShell path, `Get-Process` orphan lookup, worker-owned MT5 child-PID shutdown, and automatic idle-terminal warm-up are Windows-only changes and have not been exercised on the target VPS. Confirm these on a demo account before relying on live startup.
 - The supplied EA is a compiled EX5 without its MQ5 source. Its inputs, internal timeframe, licensing, magic number and runtime behavior cannot be verified. The controller attaches it to an M5 chart but cannot prove the binary internally uses M5.
 - Before entering real broker credentials, replace the configured HTTP endpoint with a trusted HTTPS endpoint or private VPN, rebuild the app, and restrict raw backend access. HMAC signing protects integrity, not confidentiality; see `vps/README-VPS.md`.
 - Production app distribution requires the established release signing key and a deliberate signing/build pipeline; the included workflow's debug signing is not suitable for production.

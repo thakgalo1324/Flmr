@@ -17,9 +17,10 @@ def main():
     exe, login, server = sys.argv[1:]
     exe = os.path.normcase(os.path.abspath(exe))
     quoted = exe.replace("'", "''")
-    check = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                            "@(Get-CimInstance Win32_Process -Filter \"Name='terminal64.exe'\" | "
-                            "Where-Object { $_.ExecutablePath -ieq '" + quoted + "' }).Count"],
+    powershell = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    check = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command",
+                            "@(Get-Process -Name terminal64 -ErrorAction SilentlyContinue | "
+                            "Where-Object { $_.Path -ieq '" + quoted + "' }).Count"],
                            capture_output=True, text=True, timeout=15, check=True)
     if int(check.stdout.strip() or "0") < 1:
         raise RuntimeError("The expected private terminal is not running. Nothing was submitted.")

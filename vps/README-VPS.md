@@ -44,7 +44,7 @@ Trade attribution uses Expert-origin opening deals and their position IDs. Reser
 
 ## Diagnostics and rollback
 
-Run `node doctor.js` for read-only checks. Run `fix-everything.bat` as Administrator to repair missing files/URLs for **stopped** private terminals and open the app's Windows firewall port. The doctor now reads the actual multi-user ProgramData configuration rather than a stale single-account config. It never kills unrelated terminals or submits broker orders. Running users are reported but not modified. The report is saved to `vps\data\doctor-report.txt`.
+Run `node doctor.js` for read-only checks. Run `fix-everything.bat` as Administrator to repair missing files/URLs for **stopped** private terminals and open the app's Windows firewall port. The doctor now reads the actual multi-user ProgramData configuration rather than a stale single-account config. It never kills unrelated terminals or submits broker orders. Running users are reported but not modified. The worker stops its own MT5 child by PID; PowerShell `Get-Process` is used only to recover a leftover private terminal after a worker restart. If that fallback fails, the app reports the command's timeout or exit detail instead of a generic unknown code. The report is saved to `vps\data\doctor-report.txt`.
 
 If the monitor is missing, install MetaTrader5 into the exact Python selected by `pythonPath`. If an account cannot be verified, check the broker server, password, VPS network and MT5 permissions. If Start is accepted but then fails, read the error in the app/worker console; it must not be treated as a successful trade. If the GoldGrid author requires a DLL or license activation, obtain a supported installation/preset rather than bypassing that requirement.
 
