@@ -41,12 +41,12 @@ final class Vault {
 
     static void put(Context c, String name, String plain) {
         try {
-            if (plain == null || plain.isEmpty()) { Cfg.put(c, "vault_" + name, ""); return; }
+            if (plain == null || plain.isEmpty()) { Cfg.putDurable(c, "vault_" + name, ""); return; }
             Cipher ci = Cipher.getInstance("AES/GCM/NoPadding");
             ci.init(Cipher.ENCRYPT_MODE, key());
             byte[] enc = ci.doFinal(plain.getBytes("UTF-8"));
             byte[] iv = ci.getIV();
-            Cfg.put(c, "vault_" + name, Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(enc, Base64.NO_WRAP));
+            Cfg.putDurable(c, "vault_" + name, Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(enc, Base64.NO_WRAP));
         } catch (Exception e) { Flog.i("vault save failed: " + e.getMessage()); }
     }
 

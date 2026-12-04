@@ -151,12 +151,12 @@ final class Bridge {
         synchronized (SignedVpsClient.ACCOUNT_LOCK) {
             boolean newKey = key != null && !key.trim().isEmpty();
             if (!u.equals(Cfg.s(act, "vps_url", "")) || newKey) TradeNotifications.accountChanging(act);
-            Cfg.put(act, "vps_url", u);
+            Cfg.putDurable(act, "vps_url", u);
             if (newKey) {
                 Vault.put(act, "vpskey", key.trim());
                 // A different app key means the saved sign-in no longer matches, so sign in again.
-                Cfg.put(act, "vps_user", "");
-                Cfg.put(act, "vps_code", "");
+                Cfg.putDurable(act, "vps_user", "");
+                Cfg.putDurable(act, "vps_code", "");
                 Vault.put(act, "userkey", "");
             }
         }
@@ -184,8 +184,8 @@ final class Bridge {
         if (n.isEmpty() || k.isEmpty()) return;
         synchronized (SignedVpsClient.ACCOUNT_LOCK) {
             TradeNotifications.accountChanging(act);
-            Cfg.put(act, "vps_user", n);
-            Cfg.put(act, "vps_code", "");
+            Cfg.putDurable(act, "vps_user", n);
+            Cfg.putDurable(act, "vps_code", "");
             Vault.put(act, "userkey", k);
         }
     }
@@ -200,8 +200,8 @@ final class Bridge {
             String id = sha256hex("kanairy-id:" + c).substring(0, 16);
             synchronized (SignedVpsClient.ACCOUNT_LOCK) {
                 TradeNotifications.accountChanging(act);
-                Cfg.put(act, "vps_user", id);
-                Cfg.put(act, "vps_code", c.substring(0, 3) + "-" + c.substring(3, 6) + "-" + c.substring(6, 9));
+                Cfg.putDurable(act, "vps_user", id);
+                Cfg.putDurable(act, "vps_code", c.substring(0, 3) + "-" + c.substring(3, 6) + "-" + c.substring(6, 9));
                 Vault.put(act, "userkey", sha256hex("kanairy-key:" + c));
             }
             // Do not start notifications for a merely well-formed code. GET /api/me must validate it first.
@@ -214,8 +214,8 @@ final class Bridge {
         if (!ok(t)) return;
         synchronized (SignedVpsClient.ACCOUNT_LOCK) {
             TradeNotifications.accountChanging(act);
-            Cfg.put(act, "vps_user", "");
-            Cfg.put(act, "vps_code", "");
+            Cfg.putDurable(act, "vps_user", "");
+            Cfg.putDurable(act, "vps_code", "");
             Vault.put(act, "userkey", "");
         }
     }
@@ -248,8 +248,9 @@ final class Bridge {
     public String vpsInfo(String t) {
         if (!ok(t)) return "{}";
         try {
-            return new JSONObject().put("url", Cfg.s(act, "vps_url", "")).put("hasKey", Vault.has(act, "userkey"))
-                .put("user", Vault.has(act, "userkey") ? Cfg.s(act, "vps_code", "") : "").toString();
+            boolean hasKey = !SignedVpsClient.savedKey(act).isEmpty();
+            return new JSONObject().put("url", Cfg.s(act, "vps_url", "")).put("hasKey", hasKey)
+                .put("user", hasKey ? Cfg.s(act, "vps_code", "") : "").toString();
         } catch (Exception e) { return "{}"; }
     }
 

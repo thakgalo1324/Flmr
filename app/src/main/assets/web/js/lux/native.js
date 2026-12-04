@@ -5,11 +5,14 @@ const N = window.Android || null;
 const T = N ? N.token() : '';
 export const native = !!N;
 const parse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
+const emptyVps = () => ({ url: '', hasKey: false, user: '' });
 
 // ---------- request plumbing / account isolation ----------
 let seq = 0, generation = 0, statusRevision = 0, notificationsStarted = false;
 const pend = new Map(), sessionListeners = new Set();
 window.__vpsCb = (id, status, text) => { const f = pend.get(id); if (f) { pend.delete(id); f({ status, text }); } };
+// Read the durable native identity before the first screen renders; otherwise the user sees an empty code form on every cold start.
+const initialVps = N ? (parse(N.vpsInfo(T), emptyVps()) || emptyVps()) : emptyVps();
 function req(method, path, body) {
   const session = generation;
   return new Promise(res => {
@@ -21,8 +24,7 @@ function req(method, path, body) {
     catch { const finish = pend.get(id); pend.delete(id); finish({ status: 0, text: '' }); }
   });
 }
-const emptyVps = () => ({ url: '', hasKey: false, user: '' });
-const C = { status: {}, feed: [], link: N ? 'unconfigured' : 'ok', vps: emptyVps(), n: 0, bad: 0, busy: null };
+const C = { status: {}, feed: [], link: N ? (initialVps.hasKey && initialVps.user ? 'offline' : 'unconfigured') : 'ok', vps: initialVps, n: 0, bad: 0, busy: null };
 function resetSession() {
   generation++; statusRevision++; notificationsStarted = false;
   // Resolve old callers promptly; late native callbacks no longer have a recipient.
@@ -199,8 +201,17 @@ export const B = {
       C.bad = 0; startNotifications(); await poll();
       return session === generation ? { ok: true } : staleResult();
     }
-    N.clearUser(T); resetSession();
-    return { ok: false, error: r.status === 401 ? 'That code is not recognised' : r.status === 429 ? 'Too many wrong codes. Try again in 10 minutes.' : 'Cannot reach the server. Check your internet.' };
+    // Do not erase a correctly persisted identity just because the VPS is temporarily offline,
+    // rate-limiting, or has a transient auth failure. Only the explicit Disconnect action clears it.
+    C.vps = parse(N.vpsInfo(T), emptyVps()) || emptyVps();
+    C.status = {}; C.feed = [];
+    if (r.status === 401) {
+      C.link = 'badcode';
+      return { ok: false, error: 'That code was not accepted. It is still saved; check the code/server configuration or Disconnect to enter another.' };
+    }
+    if (r.status === 429) { C.link = 'locked'; return { ok: false, error: 'Too many wrong codes. Try again in 10 minutes. Your code is still saved.' }; }
+    C.link = 'offline';
+    return { ok: false, error: 'Cannot reach the server. Check your internet and try again. Your code is still saved.' };
   },
   signOut() { if (N) N.clearUser(T); resetSession(); },
   async deleteAccount() {

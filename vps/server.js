@@ -376,8 +376,8 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === '/api/kill') return send(res, 200, await closeAll());
     if (u.pathname === '/api/launch') return send(res, 200, launchIdle());
     if (u.pathname === '/api/login') {
-      await requestStop(false);
       if (j.clear) {
+        await requestStop(false);
         S.login = ''; S.server = ''; S.hasPw = false;
         S.feed = []; S.events = []; S.dealKeys = []; S.historyInitialized = false; S.trackingFrom = Date.now();
         for (const file of [SECRET, SECRET + '.bak', INI]) try { fs.unlinkSync(file); } catch { /* absent */ }
@@ -387,8 +387,13 @@ const server = http.createServer(async (req, res) => {
         const changed = login !== S.login || host !== S.server;
         if (j.password !== undefined && /[\r\n\x00]/.test(String(j.password))) throw new Error('The broker password cannot contain line breaks.');
         if (changed && !j.password) throw new Error('Enter the password when changing broker accounts.');
-        if (j.password) secret(String(j.password));
-        if (changed || symbol !== S.symbol) {
+        const symbolChanged = symbol !== S.symbol;
+        const passwordChanged = !!j.password && String(j.password) !== secret();
+        // Resubmitting a saved account must reuse its verified idle terminal. Restarting it on
+        // every Save creates a fresh 18-second login race and can turn a healthy session into a timeout.
+        if (changed || symbolChanged || passwordChanged) await requestStop(false);
+        if (passwordChanged) secret(String(j.password));
+        if (changed || symbolChanged) {
           S.feed = []; S.events = []; S.dealKeys = []; S.historyInitialized = false; S.trackingFrom = Date.now();
         }
         S.login = login; S.server = host; S.symbol = symbol; S.hasPw = !!secret();

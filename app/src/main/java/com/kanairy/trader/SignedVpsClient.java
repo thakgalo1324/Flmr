@@ -43,11 +43,22 @@ final class SignedVpsClient {
         synchronized (ACCOUNT_LOCK) {
             String base = Cfg.s(context, "vps_url", "");
             String user = Cfg.s(context, "vps_user", "");
-            String key = Vault.get(context, "userkey");
+            String key = savedKey(context);
             if (base.isEmpty() || user.isEmpty() || key.isEmpty()) return null;
             try { return new Identity(base, user, key, Cfg.s(context, "trade_session", "")); }
             catch (Exception ignored) { return null; }
         }
+    }
+
+    /** The display code is already durably saved; use it to recover after Android Keystore restore/reset. */
+    static String savedKey(Context context) {
+        String key = Vault.get(context, "userkey");
+        if (!key.isEmpty()) return key;
+        String code = Cfg.s(context, "vps_code", "").toUpperCase(java.util.Locale.ROOT)
+                .replaceAll("[^A-Z0-9]", "").replace('O', '0').replace('I', '1');
+        if (!code.matches("[A-HJ-NP-Z0-9]{9}")) return "";
+        try { return sha256("kanairy-key:" + code); }
+        catch (Exception ignored) { return ""; }
     }
 
     static boolean isCurrent(Context context, Identity identity) {

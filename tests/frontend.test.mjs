@@ -183,6 +183,24 @@ test('a stale failed connect cannot sign out a newer successful account', async 
   assert.equal(h.B.user(), 'CCC-333-CCC');
 });
 
+test('saved code is visible immediately on cold start before the first VPS poll', async () => {
+  const h = await bridge();
+  assert.equal(h.B.user(), 'AAA-111-AAA');
+  assert.equal(h.B.vps().hasKey, true);
+});
+
+test('failed validation preserves the entered code for retry instead of silently signing out', async () => {
+  for (const http of [0, 401, 429]) {
+    const h = await bridge();
+    const pending = h.B.connect('BBB-222-BBB');
+    await h.reply('/api/me', { ok: false, error: 'unavailable' }, http);
+    const result = await pending;
+    assert.equal(result.ok, false);
+    assert.equal(h.B.user(), 'BBB-222-BBB');
+    assert.equal(h.Android.vpsInfo('token').includes('BBB-222-BBB'), true);
+  }
+});
+
 test('older poll response cannot overwrite an acknowledged run state', async () => {
   const h = await bridge(); await h.ready();
   const polling = h.B.pollNow();

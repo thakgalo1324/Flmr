@@ -40,7 +40,7 @@ final class TradeNotifications {
 
     /** Call under ACCOUNT_LOCK before changing credentials, even when reusing the same code. */
     static void accountChanging(Context context) {
-        Cfg.put(context, "trade_session", UUID.randomUUID().toString());
+        Cfg.putDurable(context, "trade_session", UUID.randomUUID().toString());
         state(context).edit().remove("verified").commit();
         stopAndClear(context);
         // Keep each account's cursor: signing back in must not replay its old events.

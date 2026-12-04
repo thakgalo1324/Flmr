@@ -29,5 +29,8 @@ public final class Cfg {
 
     public static void put(Context c, String k, String v) { sp(c).edit().putString(k, v).apply(); }
 
+    /** Commit identity and credential writes before returning to UI/network code. */
+    public static boolean putDurable(Context c, String k, String v) { return sp(c).edit().putString(k, v).commit(); }
+
     public static void putB(Context c, String k, boolean v) { sp(c).edit().putBoolean(k, v).apply(); }
 }
