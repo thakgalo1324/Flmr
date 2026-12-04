@@ -128,7 +128,7 @@ public final class TradeNotificationService extends Service {
         PendingIntent stopAction = PendingIntent.getService(this, 1, stop,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = new Notification.Builder(this, CONNECTION_CHANNEL)
-                .setSmallIcon(R.drawable.ic_fg)
+                .setSmallIcon(R.drawable.ic_logo_fg)
                 .setContentTitle("Kanairy trade notifications")
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text + ". Native receiver only; does not place trades."))
@@ -214,7 +214,7 @@ public final class TradeNotificationService extends Service {
         if (event.has("lots")) details += "\nLots: " + shortText(event.optString("lots"), 40);
         if (event.has("price")) details += "  Price: " + shortText(event.optString("price"), 40);
         Notification notification = new Notification.Builder(this, TRADE_CHANNEL)
-                .setSmallIcon(R.drawable.ic_fg)
+                .setSmallIcon(R.drawable.ic_logo_fg)
                 .setContentTitle(side.isEmpty() ? "Trade opened" : side + " trade opened")
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(details))

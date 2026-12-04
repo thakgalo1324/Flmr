@@ -107,23 +107,28 @@ function writeWorkerCfg(name, u) {
 // Private MT5 copy for this person (program files only, no accounts, no charts).
 function prepareMt5(name) {
   const dest = mt5Dir(name);
-  if (fs.existsSync(path.join(dest, 'terminal64.exe'))) { prep[name] = 'ready'; return; }
+  if (fs.existsSync(path.join(dest, 'terminal64.exe'))) { prep[name] = 'ready'; return Promise.resolve(true); }
   const src = gw.mt5Source;
-  if (!src || !fs.existsSync(path.join(src, 'terminal64.exe'))) { prep[name] = 'failed: MetaTrader 5 was not found on the server. Install it once, then restart Kanairy.'; return; }
+  if (!src || !fs.existsSync(path.join(src, 'terminal64.exe'))) { prep[name] = 'failed: MetaTrader 5 was not found on the server. Install it once, then restart Kanairy.'; return Promise.resolve(false); }
   prep[name] = 'copying';
   log(`[${name}] copying MT5 for this account…`);
-  const done = ok => {
-    prep[name] = ok && fs.existsSync(path.join(dest, 'terminal64.exe')) ? 'ready' : 'failed: Could not copy MT5. Check the free disk space and restart.';
-    log(`[${name}] MT5 copy ${prep[name]}`);
-  };
-  if (WIN) {
-    const c = spawn('robocopy', [src, dest, '/E', '/XD', 'MQL5', 'Logs', 'Tester', 'bases', 'Profiles', 'config', 'Config', '/R:1', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'], { stdio: 'ignore' });
-    c.on('exit', code => done(code !== null && code < 8)); c.on('error', () => done(false));
-  } else fs.cp(src, dest, { recursive: true, filter: s => !/(^|[\\/])(MQL5|Logs|bases|Profiles|config)$/.test(s) }, e => done(!e));
+  return new Promise(resolve => {
+    const done = ok => {
+      prep[name] = ok && fs.existsSync(path.join(dest, 'terminal64.exe')) ? 'ready' : 'failed: Could not copy MT5. Check the free disk space and restart.';
+      log(`[${name}] MT5 copy ${prep[name]}`);
+      resolve(prep[name] === 'ready');
+    };
+    try { fs.mkdirSync(dest, { recursive: true }); }
+    catch { done(false); return; }
+    if (WIN) {
+      const c = spawn('robocopy', [src, dest, '/E', '/XD', 'MQL5', 'Logs', 'Tester', 'bases', 'Profiles', 'config', 'Config', '/R:1', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'], { stdio: 'ignore' });
+      c.on('exit', code => done(code !== null && code < 8)); c.on('error', () => done(false));
+    } else fs.cp(src, dest, { recursive: true, filter: s => !/(^|[\\/])(MQL5|Logs|Tester|bases|Profiles|config)$/.test(s) }, e => done(!e));
+  });
 }
 
 function startWorker(name) {
-  const u = users[name]; if (!u || workers.has(name)) return;
+  const u = users[name]; if (!u || workers.has(name) || (prep[name] && prep[name] !== 'ready')) return;
   writeWorkerCfg(name, u);
   const child = spawn(process.execPath, [path.join(DIR, 'server.js')], { cwd: DIR, env: { ...process.env, KANAIRY_HOME: userDir(name) }, stdio: ['ignore', 'pipe', 'pipe'] });
   const w = { child, stopping: false }; workers.set(name, w);
@@ -174,7 +179,18 @@ function newCode() {
   }
 }
 const byId = new Map();
-function indexUsers() { byId.clear(); for (const [name, u] of Object.entries(users)) if (u.code) { u.id = idOf(u.code); u.key = keyOf(u.code); byId.set(u.id, name); } }
+function indexUsers() {
+  byId.clear();
+  let normalized = false;
+  for (const [name, u] of Object.entries(users)) {
+    if (!u.code) continue;
+    const canonical = norm(u.code);
+    if (!/^[A-HJ-NP-Z0-9]{9}$/.test(canonical)) { log(`[${name}] saved access code has an invalid format; restore the original users.json backup.`); continue; }
+    if (u.code !== canonical) { u.code = canonical; normalized = true; }
+    u.id = idOf(canonical); u.key = keyOf(canonical); byId.set(u.id, name);
+  }
+  if (normalized) saveUsers();
+}
 
 function createUser(name) {
   name = String(name || '').trim().toLowerCase();
@@ -185,7 +201,7 @@ function createUser(name) {
   const code = newCode();
   users[name] = { n, code, workerKey: rnd(16), created: Date.now() }; indexUsers(); saveUsers();
   log(`New account: ${name} (${Object.keys(users).length}/${gw.maxUsers})`);
-  prepareMt5(name); startWorker(name);
+  prepareMt5(name).then(() => startWorker(name));
   return { ok: true, name, code: pretty(code) };
 }
 
@@ -228,7 +244,7 @@ const server = http.createServer(async (req, res) => {
     const u = name ? users[name] : null;
     if (!u || !verify(req, body, u.key)) { strike(ip); return send(res, 401, { error: 'unauthorized' }); }
     bad.delete(ip);
-    startWorker(name);
+    if (prep[name] === 'ready') startWorker(name);
     if (req.url === '/api/me' && req.method === 'GET') return send(res, 200, { ok: true, name, prep: prep[name] || 'ready', engine: 'GoldGridscalpingMT5', timeframe: 'M5' });
     if (req.url === '/api/account/delete' && req.method === 'POST') { removeUser(name); return send(res, 200, { ok: true }); }
     const p = prep[name] || 'ready';
@@ -280,8 +296,10 @@ http.createServer((req, res) => {
 
 server.listen(gw.appPort, '0.0.0.0', () => {
   log(`Gateway on port ${gw.appPort}`);
-  if (!Object.keys(users).length) createUser('owner');
-  for (const name of Object.keys(users)) { prepareMt5(name); startWorker(name); }
+  const isFirstRun = !Object.keys(users).length;
+  // createUser already prepares the newly-created owner; do not race it with a second copy.
+  if (isFirstRun) createUser('owner');
+  else for (const name of Object.keys(users)) prepareMt5(name).then(() => startWorker(name));
   banner();
 });
 let shuttingDown = false;

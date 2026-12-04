@@ -21,12 +21,13 @@ test('gateway provisions ten isolated GoldGrid M5 accounts and never falls back 
   let base = 20000 + Math.floor(Math.random() * 10000);
   const source = path.join(home, 'source'); fs.mkdirSync(source); fs.writeFileSync(path.join(source, 'terminal64.exe'), 'FAKE TEST FIXTURE - NOT EXECUTABLE');
   fs.writeFileSync(path.join(home, 'gateway.json'), JSON.stringify({ appKey: 'fixture', eaToken: 'fixture', appPort: publicPort, adminPort, maxUsers: 10, workerBase: base, mt5Source: source, allowLive: false }));
+  fs.writeFileSync(path.join(home, 'users.json'), JSON.stringify({ owner: { n: 1, code: 'k7m-4qx-9td', workerKey: 'owner-worker-key', created: Date.now() } }));
   const child = spawn(process.execPath, [path.join(ROOT, 'vps', 'gateway.js')], { env: { ...process.env, KANAIRY_HOME: home, KANAIRY_MT5_SOURCE: source }, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = ''; child.stdout.on('data', d => logs += d); child.stderr.on('data', d => logs += d);
   const url = `http://127.0.0.1:${publicPort}`;
   const admin = route => fetch(`http://127.0.0.1:${adminPort}${route}`, { headers: { 'X-Admin-Key': 'fixture' } }).then(r => r.json());
   const signed = async (code, method, route, payload) => {
-    const c = code.replaceAll('-', ''), key = sha('kanairy-key:' + c), id = sha('kanairy-id:' + c).slice(0, 16);
+    const c = code.toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/O/g, '0').replace(/I/g, '1'), key = sha('kanairy-key:' + c), id = sha('kanairy-id:' + c).slice(0, 16);
     const body = payload === undefined ? '' : JSON.stringify(payload), ts = String(Date.now()), nonce = crypto.randomBytes(6).toString('hex');
     const sig = crypto.createHmac('sha256', key).update(`${ts}\n${nonce}\n${method}\n${route}\n${body}`).digest('hex');
     const headers = { 'X-Ts': ts, 'X-Nonce': nonce, 'X-Sig': sig, 'X-Id': id, 'Content-Type': 'application/json' };
@@ -36,7 +37,7 @@ test('gateway provisions ten isolated GoldGrid M5 accounts and never falls back 
   try {
     for (let n = 0; n < 100; n++) { try { if ((await fetch(url + '/api/status')).status === 401) break; } catch { /* starting */ } await delay(50); }
     assert.equal((await fetch(`http://127.0.0.1:${adminPort}/list`)).status, 401);
-    const owner = (await admin('/list')).users.find(u => u.name === 'owner'); assert.ok(owner, logs);
+    const owner = (await admin('/list')).users.find(u => u.name === 'owner'); assert.deepEqual(owner, { name: 'owner', code: 'K7M-4QX-9TD' }, logs);
     for (let n = 2; n <= 10; n++) assert.equal((await admin('/new?name=user' + n)).ok, true);
     assert.equal((await admin('/new?name=eleven')).ok, false);
     const users = (await admin('/list')).users; assert.equal(users.length, 10);
