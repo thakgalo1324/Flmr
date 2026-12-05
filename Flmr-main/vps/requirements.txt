@@ -1,3 +1,0 @@
-# Install on the Windows x64 VPS using the Python configured in gateway.json.
-# MetaTrader5 is not available for this Linux/ARM sandbox.
-MetaTrader5>=5.0
