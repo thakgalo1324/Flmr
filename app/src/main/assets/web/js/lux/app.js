@@ -1,6 +1,7 @@
 import { h, icon } from './ui.js';
 import { B } from './native.js';
 import { toast } from './ui.js';
+import { friendly } from './friendly.js';
 import { mountLive } from './live.js';
 import { mountAccount } from './account.js';
 import { mountSetup } from './setup.js';
@@ -47,7 +48,10 @@ function setPill(kind, text) {
 }
 
 $('nav').replaceChildren(h('span', { class: 'ind' }), ...TABS.map(([k, l]) => h('button', { 'data-k': k, onclick: () => go(k) }, icon(k, 22), h('span', {}, l))));
-B.onError = toast;
+// Toasts only answer something the user just did, in plain words.
+B.onError = message => toast(friendly(message));
+// Unknown script errors are logged, never thrown at the user.
+addEventListener('unhandledrejection', e => { console.warn(e.reason); e.preventDefault(); });
 live = mountLive($('s-live'), go, setPill);
 account = mountAccount($('s-account'), () => live.tick());
 setup = mountSetup($('s-setup'), applyTheme, theme);

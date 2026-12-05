@@ -70,7 +70,15 @@ test('saved credentials without MT5 verification are not presented as ready', as
   await h.reply('/api/login', { ok: true, verified: false, conn: false });
   assert.equal(await pending, false);
   assert.equal(h.B.status().conn, false);
-  assert.match(h.errors[0], /did not verify MT5/);
+  assert.match(h.errors[0], /could not sign in/);
+});
+
+test('a login still signing in is accepted as pending, not an error', async () => {
+  const h = await bridge(); await h.ready(status({ conn: false, info: { login: '', hasPw: false } }));
+  const pending = h.B.saveLogin('222', 'Broker-Demo', 'secret', 'XAUUSD');
+  await h.reply('/api/login', { ok: true, verified: false, conn: false, idleStarting: true });
+  assert.equal(await pending, 'pending');
+  assert.deepEqual(h.errors, []);
 });
 
 test('run keeps server starting distinct from actual running and allows cancel', async () => {

@@ -17,10 +17,10 @@ export function mountSetup(root, applyTheme, getTheme) {
     const connect = async () => {
       if (busy) return;
       if (code.value.replace(/-/g, '').length !== 9) { toast('Enter your 9 character code'); return; }
-      busy = true; toast('Connecting');
+      busy = true;
       const r = await B.connect(code.value);
       busy = false;
-      toast(r.ok ? 'Connected' : (r.error || 'Failed'));
+      if (!r.ok) toast(r.error || 'Could not connect');
       if (r.ok) setTimeout(() => window.__go && window.__go(B.info().login ? 'live' : 'account'), 600);
       render();
     };

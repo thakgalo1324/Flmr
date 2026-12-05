@@ -6,9 +6,9 @@ against a real account: it submits real broker orders.
 """
 import json
 import os
-import subprocess
 import sys
 import MetaTrader5 as mt5
+import procs
 
 
 def main():
@@ -16,13 +16,7 @@ def main():
         raise RuntimeError("A Windows private terminal path, login and server are required.")
     exe, login, server = sys.argv[1:]
     exe = os.path.normcase(os.path.abspath(exe))
-    quoted = exe.replace("'", "''")
-    powershell = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-    check = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command",
-                            "@(Get-Process -Name terminal64 -ErrorAction SilentlyContinue | "
-                            "Where-Object { $_.Path -ieq '" + quoted + "' }).Count"],
-                           capture_output=True, text=True, timeout=15, check=True)
-    if int(check.stdout.strip() or "0") < 1:
+    if procs.main("count", exe) < 1:
         raise RuntimeError("The expected private terminal is not running. Nothing was submitted.")
     if not mt5.initialize(path=exe, portable=True, timeout=10000):
         raise RuntimeError("Cannot connect to the private terminal: " + str(mt5.last_error()))

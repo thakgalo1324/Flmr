@@ -164,14 +164,15 @@ export const B = {
     if (r.stale || session !== generation) return false;
     const data = result(r);
     if (!data.ok) { B.onError(data.error); poll(); return false; }
-    if (data.verified !== true || data.conn !== true) {
-      const message = 'The VPS saved the login but did not verify MT5. Check the broker login, password and server name; you do not need to log into the VPS manually.';
+    const pending = data.verified !== true && data.idleStarting === true;
+    if (!pending && (data.verified !== true || data.conn !== true)) {
+      const message = 'Your login was saved but MT5 could not sign in. Check the login, password and server name.';
       B.onError(message); poll(); return false;
     }
     C.link = 'ok';
-    C.status = { ...C.status, run: false, starting: false, idleStarting: false, conn: true, mt5Up: true, err: '', info: data.info || { login, server, symbol, hasPw: true } };
+    C.status = { ...C.status, run: false, starting: false, idleStarting: pending, conn: !pending, mt5Up: true, err: '', info: data.info || { login, server, symbol, hasPw: true } };
     statusRevision++;
-    poll(); return true;
+    poll(); return pending ? 'pending' : true;
   },
   async clearLogin() { if (!linkOk()) return; if (N) { const session = generation, r = await req('POST', '/api/login', { clear: true }); if (!r.stale && session === generation) poll(); } else { demo.login = ''; demo.server = ''; demo.hasPw = false; } },
   async launch() {

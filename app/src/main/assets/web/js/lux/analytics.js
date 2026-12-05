@@ -51,6 +51,18 @@ export function chart(rows, counts = false) {
   return svg;
 }
 
+// Derived only from the server's daily results, so drawdown and profit factor are day-level.
+export function advanced(rows, totals) {
+  let equity = 0, peak = 0, drawdown = 0, gain = 0, loss = 0;
+  for (const { netPnl } of rows) {
+    equity += netPnl; peak = Math.max(peak, equity); drawdown = Math.max(drawdown, peak - equity);
+    if (netPnl > 0) gain += netPnl; else loss -= netPnl;
+  }
+  const days = rows.map(r => r.netPnl);
+  return { perTrade: totals.trades ? totals.netPnl / totals.trades : 0, best: Math.max(...days), worst: Math.min(...days),
+    greenDays: days.filter(v => v > 0).length, drawdown, factor: loss ? gain / loss : null };
+}
+
 export function renderAnalytics(data) {
   const totals = data.totals;
   const metric = (label, value) => h('div', { class: 'rule row' }, h('span', { class: 'grow' }, label), h('b', { class: 'num' }, value));
@@ -62,6 +74,13 @@ export function renderAnalytics(data) {
     metric('Wins', fmt(totals.wins, 0)), metric('Losses', fmt(totals.losses, 0)), metric('Breakeven', fmt(totals.breakeven, 0)),
     metric('Win rate', totals.trades ? fmt(totals.winRate, 1) + '%' : '–'),
     metric('Net P&L (account currency)', sgn(totals.netPnl)), metric('Trades opened', fmt(totals.opens, 0)));
+  if (rows.length && rows.every(r => Number.isFinite(r.netPnl))) {
+    const s = advanced(rows, totals);
+    result.append(h('h2', { style: { marginTop: '22px' } }, 'Advanced'),
+      metric('Average P&L per trade', sgn(s.perTrade)), metric('Best day', sgn(s.best)), metric('Worst day', sgn(s.worst)),
+      metric('Profitable days', `${s.greenDays} of ${rows.length}`), metric('Largest drop from peak (daily)', fmt(s.drawdown)),
+      metric('Daily profit factor', s.factor === null ? '–' : fmt(s.factor)));
+  }
   result.append(h('h2', { style: { marginTop: '22px' } }, 'Win rate'));
   if (rows.length) {
     result.append(chart(rows), h('div', { class: 'small faint' }, 'Solid: cumulative · Dashed: daily · Percent'));

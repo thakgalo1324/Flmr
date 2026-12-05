@@ -1,5 +1,14 @@
 # Kanairy app — GoldGrid engine update
 
+## Sign-in and error fix update (replaces older notes below where they differ)
+
+- Process checks use `vps/procs.py` instead of repeatedly starting PowerShell.
+- `config/servers.dat` is copied from the installed MT5 into each private terminal so broker server names are known. Open the installed MT5 once and search for your broker (File > Open an Account) if it is not in the list. This is a one-time server-owner step, with no password.
+- Save login returns at once; sign-in continues for up to 120 seconds and Live shows the result.
+- Server errors show as plain text under the crown, not as pop-ups.
+- Deploy BOTH: replace the VPS `vps` folder (keep ProgramData) and install the rebuilt APK.
+- Not yet tested on Windows MT5 or with a real broker.
+
 The existing Android app design, branding, navigation, dark/light themes and crown control are retained. The trading engine is now the supplied `GoldGridscalpingMT5.ex5`, installed separately for every user in their own portable MT5 instance and configured on an **M5 chart**. The old Kanairy EA is no longer bundled or launched, and its import/XML/signal execution APIs are disabled.
 
 The app adds an Analytics button directly below Win rate, with actual recorded win-rate and trade-count charts. Android trade notifications use an authenticated foreground connection service. Broker credentials, journals, analytics and notification cursors remain separated by account.

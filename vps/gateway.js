@@ -9,11 +9,11 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { mt5Process } from './mt5proc.js';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === 'win32';
-const POWERSHELL = WIN ? path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell';
 const HOME = process.env.KANAIRY_HOME || (WIN ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'Kanairy') : path.join(os.homedir(), '.kanairy'));
 const GW_FILE = path.join(HOME, 'gateway.json'), USERS_FILE = path.join(HOME, 'users.json');
 fs.mkdirSync(path.join(HOME, 'users'), { recursive: true });
@@ -137,11 +137,10 @@ function startWorker(name) {
   child.on('exit', code => { workers.delete(name); if (!w.stopping && users[name]) { log(`[${name}] engine stopped (${code}). Restarting.`); setTimeout(() => startWorker(name), 3000); } });
 }
 
-const psq = x => String(x).replace(/'/g, "''");
 function killUserMt5(name, cb) {
   if (!WIN) return cb && cb();
-  const exe = path.join(mt5Dir(name), 'terminal64.exe');
-  execFile(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `Get-Process -Name terminal64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq '${psq(exe)}' } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction Stop }`], { timeout: 12000, windowsHide: true }, () => cb && cb());
+  mt5Process('kill', path.join(mt5Dir(name), 'terminal64.exe'), gw.pythonPath || 'python')
+    .catch(e => log(`[${name}] could not stop MT5: ${e.message}`)).finally(() => cb && cb());
 }
 
 // ---------- auth ----------

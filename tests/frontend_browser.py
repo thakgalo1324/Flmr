@@ -113,7 +113,7 @@ def main():
             action(page, {'ok': True, 'run': False, 'starting': False})
             checks += 1
 
-            # An accepted start can fail later while MT5 verifies the account; make that async error visible.
+            # An accepted start can fail later while MT5 verifies the account; show that async error inline, never as a pop-up.
             page.wait_for_timeout(80)
             crown.dispatch_event('pointerdown')
             page.wait_for_function('mock.pending.length===1')
@@ -121,7 +121,7 @@ def main():
             page.wait_for_timeout(80)
             page.evaluate("mock.state.starting=false;mock.state.run=false;mock.state.err='Could not verify your broker account'")
             refresh(page)
-            assert page.locator('#toast').inner_text() == 'Could not verify your broker account'
+            assert page.locator('#toast').inner_text() != 'Could not verify your broker account'
             assert 'Could not verify your broker account' in page.locator('.hint').inner_text()
             checks += 1
             page.evaluate("mock.state.err=''"); refresh(page)

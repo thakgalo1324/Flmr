@@ -16,7 +16,7 @@ jobs:
         with: { python-version: '3.11' }
       - name: Offline GoldGrid regressions (no broker connection)
         run: |
-          node --experimental-vm-modules --test tests/goldgrid.test.mjs tests/gateway.test.mjs tests/frontend.test.mjs
+          node --experimental-vm-modules --test tests/goldgrid.test.mjs tests/gateway.test.mjs tests/frontend.test.mjs tests/fixes.test.mjs
           PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -p test_goldgrid_monitor.py
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }

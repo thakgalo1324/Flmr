@@ -1,6 +1,7 @@
 import { h, icon, fmt, px, sgn, clock, sheet, toast } from './ui.js';
 import { B } from './native.js';
 import { openAnalytics } from './analytics.js';
+import { friendly } from './friendly.js';
 
 export function mountLive(root, go, setPill) {
   const bigNum = h('span', { class: 'num' }, '0.00');
@@ -31,7 +32,7 @@ export function mountLive(root, go, setPill) {
         toast(action === 'kill' ? 'Close-all request accepted. Check open trades.' : action === 'stop' ? 'Stopped. Open trades keep their stops.' : state.run && !state.starting ? 'Started' : 'Starting GoldGrid in MT5…');
       }
       // B.run / B.kill report rejected requests through B.onError, never success.
-    } catch (error) { if (operation.session === B.session()) B.onError(error.message || 'Could not reach the server'); }
+    } catch (error) { if (operation.session === B.session()) B.onError(error?.message || 'Could not reach the server'); }
     finally { if (pending === operation) { pending = null; tick(); } }
   }
   const begin = () => { if (pending || S.run || S.starting || !canStart || holdT) return; crown.classList.add('hold'); holdT = setTimeout(() => { cancel(); if (canStart) control('start'); }, 760); };
@@ -50,7 +51,7 @@ export function mountLive(root, go, setPill) {
 
   root.append(hero, h('div', { class: 'crownwrap' }, crown), hint, steps, trio, posCard, feedCard, h('div', { style: { height: '8px' } }), kill);
 
-  let feedSig = '', lastServerError = '';
+  let feedSig = '';
   const step = (done, title, sub, action, label) => h('div', { class: 'step' + (done ? ' done' : '') },
     h('div', { class: 'tick' }, done ? icon('check', 15) : null), h('div', { class: 'grow' }, h('div', {}, title), h('div', { class: 'small mute' }, sub)),
     !done && action ? h('button', { class: 'btn sm', onclick: action }, label) : null);
@@ -69,16 +70,15 @@ export function mountLive(root, go, setPill) {
     feedSig = sig;
     const rows = items.slice(0, 14).map((f, i) => h('li', { class: 'li' + (i === 0 && !first ? ' feedrow' : '') },
       h('div', { class: 'badge ' + (f.side === 'buy' ? 'buy' : '') }, f.k === 'sys' ? '•' : f.k === 'signal' ? '◎' : icon(f.side === 'buy' ? 'up' : 'down', 18)),
-      h('div', { class: 'grow' }, h('div', { class: 't' }, f.text), h('div', { class: 's num' }, clock(f.t) + (f.price ? '   ' + px(f.price) : ''))),
+      h('div', { class: 'grow' }, h('div', { class: 't' }, f.k === 'sys' ? friendly(f.text) : f.text), h('div', { class: 's num' }, clock(f.t) + (f.price ? '   ' + px(f.price) : ''))),
       f.k === 'close' ? h('div', { class: 'r pnl ' + (f.profit >= 0 ? 'up' : 'down') }, sgn(f.profit)) : null));
     feedCard.replaceChildren(h('h2', {}, 'Activity'), rows.length ? h('ul', { class: 'list' }, rows) : h('div', { class: 'empty' }, 'Trades appear here the moment they happen.'));
   }
 
   function tick() {
     const st = B.status();
-    const serverError = typeof st.err === 'string' ? st.err : '';
-    if (serverError && serverError !== lastServerError) toast(serverError);
-    lastServerError = serverError;
+    // Server problems show quietly under the crown, never as a pop-up.
+    const problem = st.link === 'ok' && !st.starting && !st.idleStarting && typeof st.err === 'string' ? friendly(st.err) : '';
     const info = B.info(); // Already cached by the bridge; never retain another account's info here.
     const linked = st.link === 'ok', acct = !!(info.login && info.hasPw), ea = !!st.conn, running = !!st.run, starting = !!st.starting, preparing = !!st.idleStarting, closing = !!st.closing;
     S = { ...st, run: running };
@@ -101,7 +101,7 @@ export function mountLive(root, go, setPill) {
     kill.disabled = !!pending || closing || !linked;
     kill.textContent = closing ? 'Closing trades…' : pending?.action === 'kill' ? 'Pending…' : 'Close all and stop';
     const strategy = (st.ea?.name || 'GoldGridscalpingMT5') + ' · ' + (st.tf || 'M5');
-    hint.textContent = (st.demo ? 'Demo preview · ' : '') + (pending ? 'Waiting for server acknowledgement…' : st.err ? st.err : closing ? 'Closing trades… Waiting for broker confirmation.' : starting ? 'Starting ' + strategy + ' in MT5. Tap Stop to cancel.' : preparing ? 'Signing in to MT5 with your saved broker login. Trading stays off until you press Start.' : running ? (ea ? 'Trading ' + (st.sym || 'gold') + ' · ' + strategy : 'Waiting for MT5 connection · ' + strategy)
+    hint.textContent = (st.demo ? 'Demo preview · ' : '') + (pending ? 'Waiting for server acknowledgement…' : problem ? problem : closing ? 'Closing trades… Waiting for broker confirmation.' : starting ? 'Starting ' + strategy + ' in MT5. Tap Stop to cancel.' : preparing ? 'Signing in to MT5 with your saved broker login. Trading stays off until you press Start.' : running ? (ea ? 'Trading ' + (st.sym || 'gold') + ' · ' + strategy : 'Waiting for MT5 connection · ' + strategy)
       : !linked ? (st.link === 'badcode' ? 'Your code is not recognised. Check it in Connect' : st.link === 'offline' ? 'Cannot reach the server' : 'Enter your code in Connect') : !acct ? 'Add your broker login in Account' : !ea ? 'MT5 is connecting with your saved login. Start becomes available when the account is verified.' : 'MT5 is ready. Hold the crown to start');
     setPill(running && !starting && !closing && !pending ? 'live' : ea && !starting && !closing && !pending ? 'ready' : 'idle', !linked ? ({ unconfigured: 'No code', offline: 'Server offline', badcode: 'Wrong code', locked: 'Locked' }[st.link] || 'No code') : closing ? 'Closing trades…' : pending ? 'Waiting' : starting ? 'Starting' : preparing ? 'Preparing MT5' : running ? 'Running' : ea ? 'Ready' : 'Connecting');
     // checklist, only until everything is ready
@@ -118,7 +118,7 @@ export function mountLive(root, go, setPill) {
     paintPositions(st);
     paintFeed(B.feed());
   }
-  B.onSessionChange(() => { cancel(); if (closeConfirm) { closeConfirm(); closeConfirm = null; } pending = null; feedSig = ''; lastServerError = ''; tick(); });
+  B.onSessionChange(() => { cancel(); if (closeConfirm) { closeConfirm(); closeConfirm = null; } pending = null; feedSig = ''; tick(); });
   tick();
   return { tick };
 }
