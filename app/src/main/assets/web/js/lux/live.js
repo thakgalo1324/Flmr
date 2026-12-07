@@ -1,6 +1,7 @@
 import { h, icon, fmt, px, sgn, clock, sheet, toast } from './ui.js';
 import { B } from './native.js';
 import { openAnalytics } from './analytics.js';
+import { openStart } from './signin.js';
 import { friendly } from './friendly.js';
 
 export function mountLive(root, go, setPill) {
@@ -29,6 +30,7 @@ export function mountLive(root, go, setPill) {
       if (operation.session !== B.session()) return;
       if (result?.ok) {
         const state = B.status();
+        if (action === 'start' && state.starting) openStart();
         toast(action === 'kill' ? 'Close-all request accepted. Check open trades.' : action === 'stop' ? 'Stopped. Open trades keep their stops.' : state.run && !state.starting ? 'Started' : 'Starting GoldGrid in MT5…');
       }
       // B.run / B.kill report rejected requests through B.onError, never success.
@@ -102,7 +104,7 @@ export function mountLive(root, go, setPill) {
     kill.textContent = closing ? 'Closing trades…' : pending?.action === 'kill' ? 'Pending…' : 'Close all and stop';
     const strategy = (st.ea?.name || 'GoldGridscalpingMT5') + ' · ' + (st.tf || 'M5');
     hint.textContent = (st.demo ? 'Demo preview · ' : '') + (pending ? 'Waiting for server acknowledgement…' : problem ? problem : closing ? 'Closing trades… Waiting for broker confirmation.' : starting ? 'Starting ' + strategy + ' in MT5. Tap Stop to cancel.' : preparing ? 'Signing in to MT5 with your saved broker login. Trading stays off until you press Start.' : running ? (ea ? 'Trading ' + (st.sym || 'gold') + ' · ' + strategy : 'Waiting for MT5 connection · ' + strategy)
-      : !linked ? (st.link === 'badcode' ? 'Your code is not recognised. Check it in Connect' : st.link === 'offline' ? 'Cannot reach the server' : 'Enter your code in Connect') : !acct ? 'Add your broker login in Account' : !ea ? 'MT5 is connecting with your saved login. Start becomes available when the account is verified.' : 'MT5 is ready. Hold the crown to start');
+      : !linked ? (st.link === 'badcode' ? 'Your code is not recognised. Check it in Connect' : st.link === 'offline' ? (friendly(B.why()) || 'Cannot reach the server') + '. Retrying…' : 'Enter your code in Connect') : !acct ? 'Add your broker login in Account' : !ea ? 'MT5 is connecting with your saved login. Start becomes available when the account is verified.' : 'MT5 is ready. Hold the crown to start');
     setPill(running && !starting && !closing && !pending ? 'live' : ea && !starting && !closing && !pending ? 'ready' : 'idle', !linked ? ({ unconfigured: 'No code', offline: 'Server offline', badcode: 'Wrong code', locked: 'Locked' }[st.link] || 'No code') : closing ? 'Closing trades…' : pending ? 'Waiting' : starting ? 'Starting' : preparing ? 'Preparing MT5' : running ? 'Running' : ea ? 'Ready' : 'Connecting');
     // checklist, only until everything is ready
     if (linked && acct) steps.style.display = 'none';

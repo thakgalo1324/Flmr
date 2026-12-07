@@ -22,8 +22,8 @@ window.mock = {
     ea:{name:'GoldGridscalpingMT5',mode:'goldgrid'}, info:{login:'111',server:'Demo',hasPw:true},
     pos:[],wins:1,losses:1,breakeven:1,bal:10000,eq:10000},
   analytics: {ok:true,totals:{trades:3,wins:1,losses:1,breakeven:1,winRate:33.33,netPnl:-2.5,opens:4},
-    series:[{day:'2026-12-01',trades:2,wins:1,losses:1,breakeven:0,winRate:50,cumulativeWinRate:50},
-            {day:'2026-12-02',trades:1,wins:0,losses:0,breakeven:1,winRate:0,cumulativeWinRate:33.33}],
+    series:[{day:'2026-12-01',trades:2,wins:1,losses:1,breakeven:0,winRate:50,cumulativeWinRate:50,netPnl:-3.5},
+            {day:'2026-12-02',trades:1,wins:0,losses:0,breakeven:1,winRate:0,cumulativeWinRate:33.33,netPnl:1}],
     scope:'GoldGrid positions; net of fees. UTC days.'},
   reply(data, http=200) {
     const request = this.pending.shift();
@@ -48,11 +48,13 @@ window.Android = {
 
 
 def refresh(page):
+    page.evaluate("document.getElementById('signin')?.remove()")
     page.evaluate("async()=>{await B.pollNow(); const {mountLive}=await import('./js/lux/live.js'); window.__go('live');}")
 
 
 def action(page, data):
     page.evaluate('data=>mock.reply(data)', data)
+    page.evaluate("document.getElementById('signin')?.remove()")
     page.wait_for_function("document.querySelector('.crown').getAttribute('aria-disabled')==='false' || !mock.state.info.hasPw || mock.state.closing")
 
 
@@ -147,17 +149,18 @@ def main():
 
             page.evaluate('mock.analyticsError=true')
             page.get_by_role('button', name='Analytics', exact=True).click()
-            page.wait_for_function("document.querySelector('#sheet').textContent.includes('History unavailable')")
-            assert page.locator('#sheet').get_by_role('button', name='Retry').count() == 1
+            page.wait_for_function("document.querySelector('#an').textContent.includes('History unavailable')")
+            assert page.locator('#an').get_by_role('button', name='Retry').count() == 1
             page.evaluate('mock.analyticsError=false')
-            page.locator('#sheet').get_by_role('button', name='Retry').click()
-            page.wait_for_function("document.querySelectorAll('#sheet svg').length===2")
-            assert 'Total closed trades' in page.locator('#sheet').inner_text()
-            assert 'Breakeven' in page.locator('#sheet').inner_text()
-            assert '−2.50' in page.locator('#sheet').inner_text()
-            assert page.locator('#sheet svg polyline').count() == 2
-            assert page.locator('#sheet svg rect').count() == 2
+            page.locator('#an').get_by_role('button', name='Retry').click()
+            page.wait_for_function("document.querySelector('#an .hero')")
+            page.wait_for_function("document.querySelector('#an .hero').textContent==='\u22122.50'")
+            assert 'Profit factor' in page.locator('#an').text_content()
+            assert page.locator('#an svg.ch').count() == 4
             assert page.evaluate("mock.calls.some(c=>c.path.startsWith('/api/events'))") is False
+            page.locator('#an').get_by_role('button', name='7D').click()
+            page.locator('#an .back').click()
+            page.wait_for_function("!document.querySelector('#an')")
             checks += 1
 
             # Both existing themes and compact phones must keep controls and sheet inside the viewport.
@@ -166,9 +169,11 @@ def main():
                 for theme in ['dark', 'light']:
                     page.evaluate('theme=>document.documentElement.dataset.theme=theme', theme)
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
-                    bounds = page.locator('#sheet').bounding_box()
-                    assert bounds['x'] >= -1 and bounds['x'] + bounds['width'] <= width + 1
-                    assert bounds['y'] >= 0
+                    page.get_by_role('button', name='Analytics', exact=True).click()
+                    page.wait_for_function("document.querySelector('#an .hero')")
+                    assert page.evaluate('document.querySelector("#an").scrollWidth<=innerWidth')
+                    page.locator('#an .back').click()
+                    page.wait_for_function("!document.querySelector('#an')")
                     checks += 1
 
             # No private sheet data remains visible when disconnecting or switching accounts.
@@ -179,17 +184,17 @@ def main():
             assert page.locator('.trio > div:nth-child(2) b').inner_text() == '–'
             checks += 1
 
-            # Empty history is empty, not a fabricated chart; single real day still produces a visible point.
+            # Empty history is empty, not a fabricated chart; one real day still draws.
             page.evaluate("async()=>{await B.connect('BBB-222-BBB');mock.analytics.series=[];mock.analytics.totals.trades=0;window.__go('live');}")
             page.get_by_role('button', name='Analytics', exact=True).click()
-            page.wait_for_function("document.querySelector('#sheet').textContent.includes('No closed trades yet')")
-            assert page.locator('#sheet svg').count() == 0
-            page.locator('#sheet').get_by_role('button', name='Close', exact=True).click()
-            page.evaluate("mock.analytics.series=[{day:'2026-12-03',trades:1,wins:0,losses:0,breakeven:1,winRate:0,cumulativeWinRate:0}];mock.analytics.totals.trades=1")
+            page.wait_for_function("document.querySelector('#an').textContent.includes('No closed trades yet')")
+            assert page.locator('#an svg.ch').count() == 0
+            page.locator('#an .back').click(); page.wait_for_function("!document.querySelector('#an')")
+            page.evaluate("mock.analytics.series=[{day:'2026-12-03',trades:1,wins:0,losses:0,breakeven:1,winRate:0,cumulativeWinRate:0,netPnl:0}];mock.analytics.totals.trades=1")
             page.get_by_role('button', name='Analytics', exact=True).click()
-            page.wait_for_function("document.querySelectorAll('#sheet svg').length===2")
-            assert page.locator('#sheet svg circle').count() == 2
-            assert page.locator('#sheet svg').first.locator('desc').text_content().find('2026-12-03') >= 0
+            page.wait_for_function("document.querySelectorAll('#an svg.ch').length===4")
+            assert page.locator('#an svg.ch').first.locator('desc').text_content().find('2026-12-03') >= 0
+            page.locator('#an .back').click(); page.wait_for_function("!document.querySelector('#an')")
             checks += 1
             assert not errors, errors
             browser.close()

@@ -20,20 +20,18 @@ final class Bridge {
     private final MainActivity act;
     private final WebView web;
 
-    private String tok = java.util.UUID.randomUUID().toString();
-    private boolean given;
+    // One secret for this screen's whole life. It used to be re-made on every page start, and when that
+    // callback landed after the page had already fetched its token, every later call was silently refused:
+    // the code was "invalid", the server "offline", until app data was cleared.
+    private final String tok = java.util.UUID.randomUUID().toString();
 
     Bridge(MainActivity act, WebView web) { this.act = act; this.web = web; }
 
-    /** New page load: new secret. Only the first caller (our own page script) can fetch it, so frames loaded later cannot use the bridge. */
-    synchronized void reset() { tok = java.util.UUID.randomUUID().toString(); given = false; }
+    /** Kept for the page-start hook. The token is deliberately stable now. */
+    void reset() { }
 
     @JavascriptInterface
-    public synchronized String token() {
-        if (given) return "";
-        given = true;
-        return tok;
-    }
+    public String token() { return tok; }
 
     private synchronized boolean ok(String t) { return t != null && t.equals(tok); }
 
@@ -257,7 +255,7 @@ final class Bridge {
     /** Signed request to the Kanairy server. The key is never sent, only a one-time HMAC signature. */
     @JavascriptInterface
     public void vps(String t, final int id, final String method, final String path, final String body) {
-        if (!ok(t)) return;
+        if (!ok(t)) { web.post(() -> web.evaluateJavascript("window.__vpsCb(" + id + ",0,'')", null)); return; }
         final SignedVpsClient.Identity identity = SignedVpsClient.snapshot(act);
         new Thread(() -> {
             int status = 0;

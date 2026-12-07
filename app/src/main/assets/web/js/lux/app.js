@@ -3,6 +3,7 @@ import { B } from './native.js';
 import { toast } from './ui.js';
 import { friendly } from './friendly.js';
 import { mountLive } from './live.js';
+import { closeAnalytics } from './analytics.js';
 import { mountAccount } from './account.js';
 import { mountSetup } from './setup.js';
 
@@ -57,7 +58,7 @@ account = mountAccount($('s-account'), () => live.tick());
 setup = mountSetup($('s-setup'), applyTheme, theme);
 
 window.__go = go;
-window.__back = () => { if (cur !== 'live') { go('live'); return true; } return false; };
+window.__back = () => { if (closeAnalytics()) return true; if (cur !== 'live') { go('live'); return true; } return false; };
 const start = location.hash.slice(1);
 go(TABS.some(t => t[0] === start) ? start : 'live');
 setInterval(() => { if (!document.hidden && cur === 'live') live.tick(); }, 1000);

@@ -214,7 +214,13 @@ function removeUser(name) {
 }
 
 // ---------- forward to the person's own server ----------
-function forward(name, req, body) {
+async function forward(name, req, body) {
+  // A worker that is restarting refuses connections for a second or two; wait for it before telling the phone.
+  let r;
+  for (let i = 0; i < 6; i++) { r = await forwardOnce(name, req, body); if (r.status !== 503 || !r.refused) return r; await new Promise(ok => setTimeout(ok, 1000)); }
+  return r;
+}
+function forwardOnce(name, req, body) {
   const u = users[name];
   return new Promise(res => {
     const ts = Date.now(), nonce = rnd(6);
@@ -222,7 +228,7 @@ function forward(name, req, body) {
       headers: { 'X-Ts': String(ts), 'X-Nonce': nonce, 'X-Sig': hmac(u.workerKey, ts, nonce, req.method, req.url, body), 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } },
     resp => { const ch = []; resp.on('data', c => ch.push(c)); resp.on('end', () => res({ status: resp.statusCode, text: Buffer.concat(ch).toString('utf8') })); });
     r.on('timeout', () => r.destroy());
-    r.on('error', () => res({ status: 503, text: JSON.stringify({ error: 'Your engine is starting. Try again in a few seconds.' }) }));
+    r.on('error', () => res({ refused: true, status: 503, text: JSON.stringify({ error: 'Your engine is starting. Try again in a few seconds.' }) }));
     r.end(body);
   });
 }

@@ -148,6 +148,12 @@ public class MainActivity extends Activity {
                 return loader.shouldInterceptRequest(r.getUrl());
             }
 
+            // A killed WebView process (common on 4 GB phones) would crash the app. Rebuild the screen instead.
+            @Override public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail d) {
+                runOnUiThread(() -> { if (!isFinishing()) recreate(); });
+                return true;
+            }
+
             @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap icon) {
                 bridge.reset();
             }

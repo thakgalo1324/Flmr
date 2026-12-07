@@ -243,3 +243,16 @@ test('close-all acknowledgement preserves closing state until backend completion
   assert.equal(h.B.status().run, false);
   assert.equal(h.B.status().closing, true);
 });
+
+test('one lost answer keeps the link up; three in a row show the server reason', async () => {
+  const h = await bridge(); await h.ready();
+  assert.equal(h.B.link(), 'ok');
+  for (let n = 1; n <= 3; n++) {
+    const polling = h.B.pollNow(); await Promise.resolve();
+    await h.reply('/api/status', { ok: false, error: 'Your engine is starting. Try again in a few seconds.' }, 503); await polling;
+    assert.equal(h.B.link(), n < 3 ? 'ok' : 'offline');
+  }
+  assert.match(h.B.why(), /engine is starting/);
+  const recover = h.B.pollNow(); await Promise.resolve(); await h.reply('/api/status', status()); await recover;
+  assert.equal(h.B.link(), 'ok'); assert.equal(h.B.why(), '');
+});

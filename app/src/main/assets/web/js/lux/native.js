@@ -24,13 +24,13 @@ function req(method, path, body) {
     catch { const finish = pend.get(id); pend.delete(id); finish({ status: 0, text: '' }); }
   });
 }
-const C = { status: {}, feed: [], link: N ? (initialVps.hasKey && initialVps.user ? 'offline' : 'unconfigured') : 'ok', vps: initialVps, n: 0, bad: 0, busy: null };
+const C = { status: {}, feed: [], link: N ? (initialVps.hasKey && initialVps.user ? 'offline' : 'unconfigured') : 'ok', vps: initialVps, n: 0, bad: 0, fail: 0, why: '', busy: null };
 function resetSession() {
   generation++; statusRevision++; notificationsStarted = false;
   // Resolve old callers promptly; late native callbacks no longer have a recipient.
   for (const finish of pend.values()) finish({ status: 0, text: '', stale: true });
   pend.clear();
-  Object.assign(C, { status: {}, feed: [], link: N ? 'unconfigured' : 'ok', vps: emptyVps(), n: 0, bad: 0, busy: null });
+  Object.assign(C, { status: {}, feed: [], link: N ? 'unconfigured' : 'ok', vps: emptyVps(), n: 0, bad: 0, fail: 0, why: '', busy: null });
   for (const listener of sessionListeners) listener();
 }
 function startNotifications() {
@@ -38,6 +38,9 @@ function startNotifications() {
     try { N.notifications(T, true); notificationsStarted = true; } catch { /* optional native capability */ }
   }
 }
+// One lost answer is not "offline". Only three in a row (about 8 seconds) are, and the reason is kept for the screen.
+const lose = why => { C.why = why; if (++C.fail >= 3 || C.link !== 'ok') C.link = 'offline'; };
+const reason = r => { const e = parse(r.text, null)?.error; return typeof e === 'string' && e ? e : r.status === 0 ? 'Cannot reach the server. Check your internet' : 'The server answered with an error (' + r.status + ')'; };
 async function poll() {
   if (!N || C.busy) return;
   const session = generation, revision = statusRevision, busy = {};
@@ -53,8 +56,8 @@ async function poll() {
     if (r.stale || session !== generation) return;
     if (r.status === 200) {
       const status = parse(r.text, null);
-      if (!status || typeof status !== 'object' || Array.isArray(status) || status.ok === false) { C.link = 'offline'; return; }
-      C.link = 'ok'; C.bad = 0;
+      if (!status || typeof status !== 'object' || Array.isArray(status) || status.ok === false) { lose('The server sent an unreadable answer'); return; }
+      C.link = 'ok'; C.bad = 0; C.fail = 0; C.why = '';
       if (revision === statusRevision) C.status = status;
       startNotifications();
       // The Java notification service owns /api/events and its cursor. UI feed is separate.
@@ -64,8 +67,9 @@ async function poll() {
         if (f.status === 200) { const items = parse(f.text, []); C.feed = Array.isArray(items) ? items : []; }
       }
     } else if (r.status === 401) { if (++C.bad >= 2) C.link = 'badcode'; }
-    else C.link = r.status === 429 ? 'locked' : 'offline';
-  } catch { if (session === generation) C.link = 'offline'; }
+    else if (r.status === 429) C.link = 'locked';
+    else lose(reason(r));
+  } catch { if (session === generation) lose('Cannot reach the server'); }
   finally { if (C.busy === busy) C.busy = null; }
 }
 if (N) { setInterval(poll, 2500); poll(); }
@@ -126,6 +130,7 @@ export const B = {
   session: () => generation,
   onSessionChange(fn) { sessionListeners.add(fn); return () => sessionListeners.delete(fn); },
   link: () => C.link,
+  why: () => C.why,
   linkOk,
   vps: () => C.vps,
   status() {
@@ -211,8 +216,8 @@ export const B = {
       return { ok: false, error: 'That code was not accepted. It is still saved; check the code/server configuration or Disconnect to enter another.' };
     }
     if (r.status === 429) { C.link = 'locked'; return { ok: false, error: 'Too many wrong codes. Try again in 10 minutes. Your code is still saved.' }; }
-    C.link = 'offline';
-    return { ok: false, error: 'Cannot reach the server. Check your internet and try again. Your code is still saved.' };
+    C.link = 'offline'; C.why = reason(r);
+    return { ok: false, error: reason(r) + '. Your code is still saved.' };
   },
   signOut() { if (N) N.clearUser(T); resetSession(); },
   async deleteAccount() {

@@ -6,6 +6,8 @@
 - `config/servers.dat` is copied from the installed MT5 into each private terminal so broker server names are known. Open the installed MT5 once and search for your broker (File > Open an Account) if it is not in the list. This is a one-time server-owner step, with no password.
 - Save login returns at once; sign-in continues for up to 120 seconds and Live shows the result.
 - Server errors show as plain text under the crown, not as pop-ups.
+- Fixed the app bridge token race (code rejected, then "server offline" until app data was cleared); one lost answer no longer shows offline, and the real reason is shown.
+- Analytics is now a full-screen window; the running-lines box also shows while GoldGrid starts.
 - Deploy BOTH: replace the VPS `vps` folder (keep ProgramData) and install the rebuilt APK.
 - Not yet tested on Windows MT5 or with a real broker.
 
