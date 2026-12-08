@@ -15,7 +15,9 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 const HOME = process.env.KANAIRY_HOME || DIR, DATA = path.join(HOME, 'data');
 const WIN = process.platform === 'win32';
 // First sign-in of a fresh terminal can take well over 18 seconds on a small VPS.
-const VERIFY_MS = Number(process.env.KANAIRY_VERIFY_MS) || 120000;
+const VERIFY_MS = Number(process.env.KANAIRY_VERIFY_MS) || 90000; // first broker sign-in
+const START_MS = 40000;  // relaunch with GoldGrid attached: fail fast, never hang
+const TRADE_GRACE_MS = 12000; // terminal is up but AlgoTrading still reports off
 fs.mkdirSync(DATA, { recursive: true });
 const CFG = path.join(HOME, 'config.json'), STATE = path.join(DATA, 'state.json');
 const SECRET = path.join(DATA, 'secrets.json'), INI = path.join(DATA, 'goldgrid-start.ini');
@@ -193,7 +195,10 @@ async function verifyAccount(rev) {
     await sleep(1000);
   }
   if (rev !== L.revision) return false;
-  log('Verification failed:', snapshot().err || L.monitorError || 'no telemetry');
+  const why = String(snapshot().err || L.monitorError || '');
+  log('Verification failed:', why || 'no telemetry');
+  // Say what really happened. "Wrong password" is only true when MT5 answered and refused.
+  if (/10005|IPC|timeout|not running|disconnected|terminal_info|account_info/i.test(why || 'timeout')) throw new Error('MT5 on the server is not responding yet. The server may be busy or short of memory. Wait one minute, then tap Save again.');
   throw new Error('Your broker did not accept the sign-in. Check the login number, password and exact server name, then tap Save again.');
 }
 const enqueue = fn => { const next = L.busy.then(fn, fn); L.busy = next.catch(() => {}); return next; };
@@ -213,15 +218,17 @@ function requestStart() {
       ingest(); S.historyInitialized = true; save();
       if (!(await spawnTerminal(true, rev)) || rev !== L.revision) return;
       // Monitor identity checks must pass again after enabling the EA.
-      const deadline = Date.now() + VERIFY_MS;
-      let blocked = false;
+      const deadline = Date.now() + START_MS;
+      let blocked = false, upAt = 0;
       while (Date.now() < deadline && rev === L.revision) {
         const m = snapshot();
         if (m.up) {
+          upAt = upAt || Date.now();
           if (Number(m.tradeMode) === 2 && !cfg.allowLive) throw new Error('Unexpected real-money account after restart; stopping terminal.');
           // AlgoTrading can report off for a few seconds while the terminal is still loading.
           if (m.tradeAllowed === true) { L.run = true; L.starting = false; L.error = ''; event('sys', `${EA_NAME} started on ${TIMEFRAME}`); return; }
           blocked = true;
+          if (Date.now() - upAt > TRADE_GRACE_MS) break;
         }
         await sleep(1000);
       }
@@ -231,6 +238,9 @@ function requestStart() {
         L.error = String(e.message); L.run = false; L.starting = false;
         try { await killTerminal(); } catch (stopError) { L.error += ' Stop failed: ' + stopError.message; }
         event('sys', L.error);
+        // Go back to the signed-in idle terminal so Start works again at once.
+        const why = L.error;
+        try { if (WIN && !L.closing) { launchIdle(); L.error = why; } } catch { /* credentials missing */ }
       }
     }
   });
@@ -323,7 +333,7 @@ async function closeAll() {
       event('sys', `Close all completed: ${result.closed} positions closed, ${result.cancelled} pending orders cancelled.`);
       return { ...result, run: false, starting: false };
     } finally { if (rev === L.revision) await killTerminal(); }
-  }).catch(e => { L.error = 'Close all: ' + e.message; event('sys', L.error); }).finally(() => { L.closing = false; });
+  }).catch(e => { L.error = 'Close all: ' + e.message; event('sys', L.error); }).finally(() => { L.closing = false; try { if (WIN && !L.shutting) launchIdle(); } catch { /* credentials missing */ } });
   return { ok: true, run: false, starting: false, closing: true };
 }
 const seen = new Map();

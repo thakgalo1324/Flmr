@@ -47,7 +47,11 @@ final class Vault {
             byte[] enc = ci.doFinal(plain.getBytes("UTF-8"));
             byte[] iv = ci.getIV();
             Cfg.putDurable(c, "vault_" + name, Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(enc, Base64.NO_WRAP));
-        } catch (Exception e) { Flog.i("vault save failed: " + e.getMessage()); }
+        } catch (Exception e) {
+            // Never leave an older value behind: a stale secret is worse than a missing one.
+            Cfg.putDurable(c, "vault_" + name, "");
+            Flog.i("vault save failed: " + e.getMessage());
+        }
     }
 
     static String get(Context c, String name) {

@@ -34,7 +34,7 @@ export function mountAccount(root, refresh) {
     saveButton = h('button', { class: 'btn solid', onclick: async () => { if (await doSave()) render(); } }, 'Save login');
     body.replaceChildren(
       h('h1', {}, 'Account'), h('p', { class: 'lead' }, 'Enter your MT5 broker login here once; it is separate from your app code in Connect. The server saves it and signs MT5 in automatically. Start reuses it, so you do not log in again.'),
-      linked ? null : h('div', { class: 'card flat', style: { marginBottom: '16px' } }, h('div', { class: 'small mute' }, 'Enter your code in the Connect tab first.')),
+      linked ? '' : h('div', { class: 'card flat', style: { marginBottom: '16px' } }, h('div', { class: 'small mute' }, 'Enter your code in the Connect tab first.')),
       h('div', { class: 'card' }, field('Login', login), field('Server', server), field('Password', pw, 'Sent signed to your own server and stored encrypted there.'), field('Symbol to trade', sym),
         h('div', { class: 'btns' }, saveButton,
           info.login ? h('button', { class: 'btn ghost', onclick: () => sheet({ title: 'Remove login?', body: 'Your saved login, server and password are deleted from your server.', actions: [{ label: 'Keep' }, { label: 'Remove', solid: true, run: async () => { await B.clearLogin(); refresh(); render(); } }] }) }, 'Remove') : null)),

@@ -52,18 +52,3 @@ export function openSignIn() {
   }, 500);
   return { settle(outcome, message) { if (outcome === false) ui.finish(false, 'FAILED. ' + (friendly(message) || 'Could not save the login.')); else result = outcome; }, close: ui.close };
 }
-
-// Shown while GoldGrid starts. The end state is what the server reports, not a timer.
-export function openStart() {
-  if (document.getElementById('signin')) return;
-  const session = B.session(), started = Date.now();
-  const ui = makeBox('Visual effect while GoldGrid starts', 'Starting GoldGrid…');
-  ui.every(() => {
-    if (session !== B.session()) { ui.close(); return; }
-    const st = B.status(), age = Date.now() - started;
-    if (st.link !== 'ok') { if (age > 20000) ui.finish(false, 'FAILED. ' + (friendly(B.why()) || 'Lost the server.')); return; }
-    if (st.run && !st.starting) ui.finish(true, 'STARTED. GoldGrid is running.');
-    else if (!st.starting && !st.run && age > 1500) { if (st.err) ui.finish(false, 'FAILED. ' + friendly(st.err)); else ui.close(); } // no error: you cancelled
-    else if (age > 150000) ui.finish(false, 'FAILED. No answer yet. Check the Live tab.');
-  }, 500);
-}

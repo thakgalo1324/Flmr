@@ -1,7 +1,6 @@
 import { h, icon, fmt, px, sgn, clock, sheet, toast } from './ui.js';
 import { B } from './native.js';
 import { openAnalytics } from './analytics.js';
-import { openStart } from './signin.js';
 import { friendly } from './friendly.js';
 
 export function mountLive(root, go, setPill) {
@@ -30,7 +29,6 @@ export function mountLive(root, go, setPill) {
       if (operation.session !== B.session()) return;
       if (result?.ok) {
         const state = B.status();
-        if (action === 'start' && state.starting) openStart();
         toast(action === 'kill' ? 'Close-all request accepted. Check open trades.' : action === 'stop' ? 'Stopped. Open trades keep their stops.' : state.run && !state.starting ? 'Started' : 'Starting GoldGrid in MT5…');
       }
       // B.run / B.kill report rejected requests through B.onError, never success.

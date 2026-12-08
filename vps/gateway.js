@@ -304,7 +304,8 @@ server.listen(gw.appPort, '0.0.0.0', () => {
   const isFirstRun = !Object.keys(users).length;
   // createUser already prepares the newly-created owner; do not race it with a second copy.
   if (isFirstRun) createUser('owner');
-  else for (const name of Object.keys(users)) prepareMt5(name).then(() => startWorker(name));
+  // One account at a time: several MT5 terminals booting together starve a small VPS and time out.
+  else Object.keys(users).forEach((name, i) => setTimeout(() => prepareMt5(name).then(() => startWorker(name)), i * 25000));
   banner();
 });
 let shuttingDown = false;
