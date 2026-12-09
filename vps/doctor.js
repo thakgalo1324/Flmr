@@ -5,9 +5,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { mt5Process } from './mt5proc.js';
 import { readJson, provisionTerminal, requiredUrls, iniText, EA_NAME, sha256 } from './goldgrid.js';
 const DIR = path.dirname(fileURLToPath(import.meta.url)), WIN = process.platform === 'win32';
-const POWERSHELL = WIN ? path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell';
 const HOME = process.env.KANAIRY_HOME || (WIN ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'Kanairy') : path.join(os.homedir(), '.kanairy'));
 const FIX = process.argv.includes('--fix'), lines = [];
 let failures = 0;
@@ -29,10 +29,8 @@ for (const [name] of Object.entries(users)) {
   const terminal = cfg.mt5Path;
   let running = false, inspected = !WIN;
   if (WIN && terminal) {
-    const quoted = terminal.replace(/'/g, "''");
-    const result = await run(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', `(@(Get-Process -Name terminal64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq '${quoted}' })).Count`]);
-    running = result.ok && Number(result.out.trim()) > 0; inspected = result.ok;
-    if (!result.ok) say('FAIL', `[${name}] cannot inspect terminal processes: ${result.err}`);
+    try { running = (await mt5Process('count', terminal, gw?.pythonPath || 'python')) > 0; inspected = true; }
+    catch (e) { inspected = false; say('FAIL', `[${name}] cannot inspect terminal processes: ${e.message}`); }
   }
   if (!terminal || !fs.existsSync(terminal)) say('FAIL', `[${name}] private terminal is missing or still being copied.`);
   else say('OK', `[${name}] private MT5: ${terminal}`);

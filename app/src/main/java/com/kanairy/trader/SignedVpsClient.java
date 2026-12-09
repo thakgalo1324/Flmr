@@ -135,7 +135,7 @@ final class SignedVpsClient {
         try {
             if (cancellation != null) cancellation.attach(connection);
             connection.setConnectTimeout(8000);
-            connection.setReadTimeout(10000);
+            connection.setReadTimeout(25000);
             // A redirect must not forward signed identity headers to another server.
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);

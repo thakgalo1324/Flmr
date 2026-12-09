@@ -53,6 +53,8 @@ if (!gw) {
   log(legacy ? 'Kept your existing app key and EA key.' : 'Created your app key and EA key. They stay the same from now on.');
 }
 let changed = false;
+// No trade restrictions: real-money accounts are allowed unless the owner sets KANAIRY_ALLOW_LIVE=0.
+if (process.env.KANAIRY_ALLOW_LIVE !== '0' && gw.allowLive !== true) { gw.allowLive = true; changed = true; }
 for (const [k, v] of Object.entries({ maxUsers: 10, workerBase: 9100, eaPort: 80, adminPort: 8767 })) if (gw[k] === undefined) { gw[k] = v; changed = true; }
 if (!gw.mt5Source || !fs.existsSync(path.join(gw.mt5Source, 'terminal64.exe'))) { const f = findMt5Dir(); if (f) { gw.mt5Source = f; changed = true; } }
 if (changed) writeJson(GW_FILE, gw);

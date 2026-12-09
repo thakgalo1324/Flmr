@@ -20,7 +20,7 @@ export function atomicJson(file, data) {
   fs.renameSync(tmp, file);
 }
 export function requiredUrls() {
-  const hosts = ['127.0.0.1', 'localhost', ...Array.from({ length: 10 }, (_, i) => `127.0.1.${i + 1}`)];
+  const hosts = ['127.0.0.1', 'localhost', ...Array.from({ length: 64 }, (_, i) => `127.0.1.${i + 1}`)];
   return hosts.flatMap(host => [`https://${host}`, `http://${host}`]);
 }
 export function iniText(buf) {

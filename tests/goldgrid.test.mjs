@@ -9,11 +9,11 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const t0 = Date.parse('2026-12-01T10:00:00Z');
 const row = (id, entry, volume, profit = 0, extra = {}) => ({ ticket: String(id), pos: 'p1', login: '100', server: 'Demo', symbol: 'XAUUSD', time: t0 + id * 1000, expert: true, entry, type: entry === 0 ? 0 : 1, volume, price: 2000, profit, commission: 0, swap: 0, fee: 0, ...extra });
 
-test('allow-list covers all ten HTTP and HTTPS addresses and preserves existing URLs', () => {
+test('allow-list covers all 64 HTTP and HTTPS addresses and preserves existing URLs', () => {
   const buf = Buffer.from('[Experts]\nWebRequestUrl=https://license.example;https://127.0.1.1\n[Other]\nKey=1\n');
   const urls = mergedUrls(buf).split(';');
-  assert.equal(requiredUrls().length, 24);
-  for (let i = 1; i <= 10; i++) for (const protocol of ['http', 'https']) assert.ok(urls.includes(`${protocol}://127.0.1.${i}`));
+  assert.equal(requiredUrls().length, 132);
+  for (let i = 1; i <= 64; i++) for (const protocol of ['http', 'https']) assert.ok(urls.includes(`${protocol}://127.0.1.${i}`));
   assert.ok(urls.includes('https://license.example')); assert.equal(new Set(urls).size, urls.length);
 });
 test('provision copies exact EX5, removes old EA and keeps trading disabled and UTF16', () => {

@@ -23,7 +23,7 @@ const CFG = path.join(HOME, 'config.json'), STATE = path.join(DATA, 'state.json'
 const SECRET = path.join(DATA, 'secrets.json'), INI = path.join(DATA, 'goldgrid-start.ini');
 const JOURNAL = path.join(DATA, 'goldgrid-deals.jsonl');
 const rnd = n => crypto.randomBytes(n).toString('hex');
-const cfg = { appKey: rnd(16), appPort: 8766, appHost: '127.0.0.1', portable: true, allowLive: false,
+const cfg = { appKey: rnd(16), appPort: 8766, appHost: '127.0.0.1', portable: true, allowLive: true,
   mt5Path: '', mt5DataDir: '', ...readJson(CFG, {}) };
 // Never silently fall back to the shared terminal. The gateway supplies a private path.
 if (cfg.mt5Path && !cfg.mt5DataDir) cfg.mt5DataDir = path.dirname(cfg.mt5Path);
@@ -422,7 +422,7 @@ server.listen(cfg.appPort, cfg.appHost, () => {
   log(`${EA_NAME} ${TIMEFRAME} controller on ${cfg.appHost}:${cfg.appPort}. Trading is stopped.`);
   if (WIN && S.login && S.server && S.hasPw && secret()) launchIdle();
 });
-let checking = false;
+let checking = false, lastInstall = 0;
 const timer = setInterval(async () => {
   if (checking) return; // never stack slow process checks
   checking = true;
@@ -433,7 +433,7 @@ const timer = setInterval(async () => {
       L.up = false; L.stopped = true;
       if (L.run) { L.run = false; L.error = 'MT5 exited. Trading stopped; press Start after checking the VPS.'; event('sys', L.error); }
     }
-    if (!L.up && !L.starting && !L.idleStarting && !L.closing) install();
+    if (!L.up && !L.starting && !L.idleStarting && !L.closing && Date.now() - lastInstall > 60000) { lastInstall = Date.now(); install(); }
   } catch (e) { log('Background check:', e.message); } // retried in 5 s; not a user problem
   finally { checking = false; }
 }, 5000);
