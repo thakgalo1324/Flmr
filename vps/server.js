@@ -15,13 +15,14 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 const HOME = process.env.KANAIRY_HOME || DIR, DATA = path.join(HOME, 'data');
 const WIN = process.platform === 'win32';
 // First sign-in of a fresh terminal can take well over 18 seconds on a small VPS.
-const VERIFY_MS = Number(process.env.KANAIRY_VERIFY_MS) || 90000; // first broker sign-in
+const VERIFY_MS = Number(process.env.KANAIRY_VERIFY_MS) || 60000; // per attempt, two attempts
 const START_MS = 40000;  // relaunch with GoldGrid attached: fail fast, never hang
 const TRADE_GRACE_MS = 12000; // terminal is up but AlgoTrading still reports off
 fs.mkdirSync(DATA, { recursive: true });
 const CFG = path.join(HOME, 'config.json'), STATE = path.join(DATA, 'state.json');
 const SECRET = path.join(DATA, 'secrets.json'), INI = path.join(DATA, 'goldgrid-start.ini');
 const JOURNAL = path.join(DATA, 'goldgrid-deals.jsonl');
+const WARM = path.join(DATA, 'warm.json');
 const rnd = n => crypto.randomBytes(n).toString('hex');
 const cfg = { appKey: rnd(16), appPort: 8766, appHost: '127.0.0.1', portable: true, allowLive: true,
   mt5Path: '', mt5DataDir: '', ...readJson(CFG, {}) };
@@ -183,22 +184,29 @@ function validateAccount(m) {
   if (Number(m.tradeMode) === 2 && cfg.allowLive !== true) throw new Error('This is a real-money account. Live trading is disabled in gateway.json (allowLive=false). Test on demo first.');
   if (m.accountTradeAllowed !== true) throw new Error('This broker account does not permit expert trading. Check the password and broker permissions.');
 }
+const TRANSIENT = /10005|IPC|timeout|not running|disconnected|terminal_info|account_info/i;
 async function verifyAccount(rev) {
   // Reuse a fresh, identity-matched idle connection prepared after saving credentials.
   const alreadyUp = snapshot();
   if (alreadyUp.up) { validateAccount(alreadyUp); return true; }
-  if (!(await spawnTerminal(false, rev))) return false;
-  const deadline = Date.now() + VERIFY_MS;
-  while (Date.now() < deadline && rev === L.revision) {
-    const m = snapshot();
-    if (m.up) { validateAccount(m); return true; }
-    await sleep(1000);
+  let why = '';
+  // A brand-new MT5 copy often stalls once on its first launch (self-update, first-run setup).
+  // Restart it once by itself instead of asking the user to tap Save again.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!(await spawnTerminal(false, rev))) return false;
+    const deadline = Date.now() + VERIFY_MS;
+    while (Date.now() < deadline && rev === L.revision) {
+      const m = snapshot();
+      if (m.up) { validateAccount(m); return true; }
+      await sleep(1000);
+    }
+    if (rev !== L.revision) return false;
+    why = String(snapshot().err || L.monitorError || '');
+    log(`Verification attempt ${attempt + 1} failed:`, why || 'no telemetry');
+    // "Wrong password" is only true when MT5 answered and refused: that is not retried.
+    if (!TRANSIENT.test(why || 'timeout')) break;
   }
-  if (rev !== L.revision) return false;
-  const why = String(snapshot().err || L.monitorError || '');
-  log('Verification failed:', why || 'no telemetry');
-  // Say what really happened. "Wrong password" is only true when MT5 answered and refused.
-  if (/10005|IPC|timeout|not running|disconnected|terminal_info|account_info/i.test(why || 'timeout')) throw new Error('MT5 on the server is not responding yet. The server may be busy or short of memory. Wait one minute, then tap Save again.');
+  if (TRANSIENT.test(why || 'timeout')) throw new Error('MT5 on the server is not responding yet. The server may be busy or short of memory. Wait one minute, then tap Save again.');
   throw new Error('Your broker did not accept the sign-in. Check the login number, password and exact server name, then tap Save again.');
 }
 const enqueue = fn => { const next = L.busy.then(fn, fn); L.busy = next.catch(() => {}); return next; };
@@ -254,6 +262,23 @@ async function requestStop(warm = true) {
   const prepared = warm && WIN && S.login && S.hasPw && secret() ? launchIdle() : {};
   return { ok: true, run: false, starting: false, ...prepared };
 }
+// First launch of a fresh MT5 copy is slow (first-run setup, self-update). Do it ahead of time, once,
+// while nobody is waiting, so the user's broker sign-in later takes only a few seconds.
+async function warmUp(rev) {
+  if (!WIN || L.shutting || fs.existsSync(WARM) || !cfg.mt5Path || !fs.existsSync(cfg.mt5Path)) return;
+  if (!L.stopped) await killTerminal();
+  if (rev !== L.revision) return;
+  install();
+  const child = spawn(cfg.mt5Path, ['/portable'], { detached: true, stdio: 'ignore' });
+  await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+  L.child = child; child.unref(); L.up = true; L.stopped = false;
+  log('Warming up this private MT5 copy (one time).');
+  let done = true;
+  for (let n = 0; n < 30; n++) { if (rev !== L.revision || L.shutting) { done = false; break; } await sleep(1000); }
+  await killTerminal();
+  if (done) atomicJson(WARM, { at: Date.now() });
+}
+function markWarm() { try { if (!fs.existsSync(WARM)) atomicJson(WARM, { at: Date.now() }); } catch { /* optional */ } }
 function launchIdle() {
   credentialsReady();
   if (L.run || L.starting || L.idleStarting) return { ok: true, run: L.run, starting: L.starting, idleStarting: L.idleStarting };
@@ -261,7 +286,7 @@ function launchIdle() {
   enqueue(async () => {
     try {
       if (!(await verifyAccount(rev)) || rev !== L.revision) return;
-      L.error = '';
+      L.error = ''; markWarm();
       event('sys', 'MT5 account is connected and verified. GoldGrid is installed on M5 and remains stopped until Start.');
     } catch (e) {
       if (rev === L.revision) {
@@ -421,6 +446,7 @@ try { await killTerminal(); install(); } catch (e) { L.error = e.message; log('S
 server.listen(cfg.appPort, cfg.appHost, () => {
   log(`${EA_NAME} ${TIMEFRAME} controller on ${cfg.appHost}:${cfg.appPort}. Trading is stopped.`);
   if (WIN && S.login && S.server && S.hasPw && secret()) launchIdle();
+  else if (WIN) { const rev = L.revision; enqueue(() => warmUp(rev)).catch(e => log('Warm-up skipped:', e.message)); }
 });
 let checking = false, lastInstall = 0;
 const timer = setInterval(async () => {
