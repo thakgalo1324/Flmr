@@ -107,7 +107,7 @@ function install() {
   try { seedServers(cfg.mt5DataDir, cfg.mt5Source); } catch (e) { log('Broker server list not copied:', e.message); }
   S.ea.state = 'ok'; S.ea.sha256 = result.sha256; save(); return result;
 }
-// Startup profiles must not silently restore the old bot or a second copy of GoldGrid.
+// Startup profiles must not silently restore old charts: every restored chart is another GoldGrid copy.
 function cleanManagedCharts() {
   const root = path.join(cfg.mt5DataDir, 'Profiles', 'Charts');
   const walk = dir => {
@@ -115,7 +115,7 @@ function cleanManagedCharts() {
     for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, item.name);
       if (item.isDirectory()) walk(file);
-      else if (/\.chr$/i.test(item.name) && /<expert>|KanairyEA|GoldGridscalpingMT5/i.test(iniText(fs.readFileSync(file)))) fs.unlinkSync(file);
+      else if (/\.chr$/i.test(item.name)) fs.unlinkSync(file); // this terminal is private: only the StartUp chart may exist
     }
   };
   walk(root);
@@ -410,6 +410,8 @@ const server = http.createServer(async (req, res) => {
         S.feed = []; S.events = []; S.dealKeys = []; S.historyInitialized = false; S.trackingFrom = Date.now();
         for (const file of [SECRET, SECRET + '.bak', INI]) try { fs.unlinkSync(file); } catch { /* absent */ }
       } else {
+        // Keyboards sometimes add a trailing space; MT5 passwords never start or end with one.
+        if (j.password !== undefined) j.password = String(j.password).trim();
         const login = String(j.login || '').trim(), host = String(j.server || '').trim(), symbol = String(j.symbol || S.symbol || 'XAUUSD').trim();
         if (!/^\d{1,20}$/.test(login) || !/^[^\r\n\x00-\x1f]{1,120}$/.test(host) || !/^[A-Za-z0-9._#-]{1,40}$/.test(symbol)) throw new Error('Invalid broker login, server or symbol.');
         const changed = login !== S.login || host !== S.server;

@@ -8,8 +8,8 @@ export function mountAccount(root, refresh) {
     const info = B.info(), linked = B.link() === 'ok';
     const login = h('input', { type: 'text', inputmode: 'numeric', value: info.login || '', autocomplete: 'off' });
     const server = h('input', { type: 'text', value: info.server || '', autocapitalize: 'off', autocomplete: 'off', placeholder: 'e.g. ICMarketsSC-Demo' });
-    const pw = h('input', { type: 'password', autocomplete: 'off', placeholder: info.hasPw ? 'Saved on your server. Type to replace' : '' });
-    const sym = h('input', { type: 'text', value: info.symbol || 'XAUUSD', autocapitalize: 'characters' });
+    const pw = h('input', { type: 'password', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', placeholder: info.hasPw ? 'Saved on your server. Type to replace' : '' });
+    const sym = h('input', { type: 'text', value: info.symbol || 'XAUUSD', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', placeholder: 'Exactly as MT5 shows it, e.g. XAUUSD.m' });
     let saving = false, saveButton;
     const doSave = async () => {
       if (!login.value.trim() || !server.value.trim()) { toast('Enter your login and server'); return false; }
@@ -21,7 +21,7 @@ export function mountAccount(root, refresh) {
         let ok = false, message = '';
         const capture = m => { message = m; }; // the box shows the real error instead of a toast
         B.onError = capture;
-        try { ok = await B.saveLogin(login.value.trim(), server.value.trim(), pw.value, sym.value.trim().toUpperCase() || 'XAUUSD'); }
+        try { ok = await B.saveLogin(login.value.trim(), server.value.trim(), pw.value.trim(), sym.value.trim() || 'XAUUSD'); }
         catch (e) { message = e?.message; }
         finally { if (B.onError === capture) B.onError = previous; box.settle(ok, message); }
         if (ok) { pw.value = ''; refresh(); }
