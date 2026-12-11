@@ -4,18 +4,28 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFile, spawn } from 'node:child_process';
 import { patchSection } from './mt5ini.js';
 import { mt5Process } from './mt5proc.js';
 import { seedServers } from './servers.js';
+import { markJournal, readJournal } from './mt5log.js';
+import { withStartLock } from './startlock.js';
+import { classify, retryDelay, phaseText } from './diagnose.js';
 import { EA_NAME, TIMEFRAME, atomicJson, readJson, provisionTerminal, mergedUrls, loadDeals, analytics, feedFromDeal, iniText } from './goldgrid.js';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const HOME = process.env.KANAIRY_HOME || DIR, DATA = path.join(HOME, 'data');
-const WIN = process.platform === 'win32';
+// KANAIRY_SIM=1 lets the test-suite drive the Windows code path with fake terminal/bridge programs.
+const WIN = process.platform === 'win32' || process.env.KANAIRY_SIM === '1';
 // First sign-in of a fresh terminal can take well over 18 seconds on a small VPS.
-const VERIFY_MS = Number(process.env.KANAIRY_VERIFY_MS) || 60000; // per attempt, two attempts
+const VERIFY_MS = Number(process.env.KANAIRY_VERIFY_MS) || 60000; // per attempt
+const ATTEMPTS = Number(process.env.KANAIRY_VERIFY_ATTEMPTS) || 4; // sign-in tries before it backs off and tries again later
+const BRIDGE_GRACE_MS = Number(process.env.KANAIRY_BRIDGE_GRACE_MS) || 20000; // broker said yes but no data: restart the reader
+const TICK_MS = Number(process.env.KANAIRY_TICK_MS) || 5000; // how often the server checks that the saved account is still signed in
+const RETRY_BASE_MS = Number(process.env.KANAIRY_RETRY_BASE_MS) || 30000; // first wait before it tries again by itself (doubles, max x10)
+const PAUSE_MS = Number(process.env.KANAIRY_PAUSE_MS) || 2000; // short breather between two sign-in tries
 const START_MS = 40000;  // relaunch with GoldGrid attached: fail fast, never hang
 const TRADE_GRACE_MS = 12000; // terminal is up but AlgoTrading still reports off
 fs.mkdirSync(DATA, { recursive: true });
@@ -34,7 +44,9 @@ S.tf = TIMEFRAME;
 S.ea = { mode: 'goldgrid', engine: 'mt5', lang: 'ex5', name: EA_NAME, state: 'pending' };
 S.feed = Array.isArray(S.feed) ? S.feed : []; S.events = Array.isArray(S.events) ? S.events : [];
 if (!S.trackingFrom) { S.trackingFrom = Date.now(); S.feed = []; S.events = []; S.dealKeys = []; S.historyInitialized = false; }
-const L = { run: false, starting: false, closing: false, idleStarting: false, up: false, stopped: false, error: '', revision: 0, busy: Promise.resolve(), child: null, monitor: null, shutting: false };
+const L = { run: false, starting: false, closing: false, idleStarting: false, up: false, stopped: false, error: '', revision: 0, busy: Promise.resolve(), child: null, monitor: null, shutting: false,
+  // Self-healing sign-in: what the server is doing, why it last failed, and when it tries again by itself.
+  phase: '', attempt: 0, kind: '', journal: '', build: 0, failures: 0, nextTry: 0, rejected: '', downSince: 0, kick: 0 };
 const save = () => atomicJson(STATE, S);
 const log = (...s) => console.log(new Date().toISOString(), ...s);
 function event(k, text, extra = {}, notify = false) {
@@ -79,9 +91,13 @@ function stopMonitor() {
   const child = L.monitor; L.monitor = null;
   if (child && child.exitCode === null) child.kill();
 }
+// Whatever the data reader last wrote must stop counting as "connected" the moment the terminal is gone.
+function invalidateSnapshot(err = 'Terminal stopped') {
+  atomicJson(path.join(DATA, 'monitor.json'), { up: false, at: Date.now() / 1000, err, login: S.login, server: S.server, symbol: S.symbol });
+}
 async function killTerminal() {
   stopMonitor();
-  atomicJson(path.join(DATA, 'monitor.json'), { up: false, at: Date.now() / 1000, err: 'Terminal stopped', login: S.login, server: S.server, symbol: S.symbol });
+  invalidateSnapshot();
   if (!WIN) { L.up = false; L.stopped = true; return; }
   if (!cfg.mt5Path || cfg.portable !== true) throw new Error('Refusing to stop a non-private MT5 terminal. Use the multi-user gateway.');
   if (L.stopped) { L.up = false; return; }
@@ -149,10 +165,14 @@ function monitorEnv() {
 }
 function startMonitor() {
   if (L.shutting || L.monitor?.exitCode === null) return;
+  L.monitorError = ''; // only what THIS reader says counts
   const child = spawn(cfg.pythonPath || 'python', ['-u', path.join(DIR, 'goldgrid-monitor.py')], { cwd: DIR, env: monitorEnv(), stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
   L.monitor = child;
   child.stderr.on('data', d => { L.monitorError = String(d).trim().slice(-400); log('monitor:', L.monitorError); });
-  child.on('error', e => { L.monitorError = 'Trade monitor unavailable: ' + e.message + '. Install 64-bit Python and pip install -r requirements.txt on the VPS.'; });
+  child.on('error', e => {
+    L.monitorError = 'Trade monitor unavailable: ' + e.message + '. Install 64-bit Python and pip install -r requirements.txt on the VPS.';
+    if (L.monitor === child) { L.monitor = null; L.monitorFailedAt = Date.now(); } // a reader that never started must not block the next try
+  });
   child.on('exit', () => { if (L.monitor === child) L.monitor = null; });
 }
 function snapshot() {
@@ -179,35 +199,72 @@ async function spawnTerminal(trade, rev, attach = trade) {
   setTimeout(() => { try { if (fs.statSync(INI).mtimeMs === birth) fs.unlinkSync(INI); } catch { /* gone */ } }, 90000).unref();
   return true;
 }
+const fatal = (message, kind = 'account') => Object.assign(new Error(message), { definitive: true, kind });
 function validateAccount(m) {
   if (!Number.isInteger(Number(m.tradeMode))) throw new Error('The monitor did not verify the account type. Update the monitor before starting.');
-  if (Number(m.tradeMode) === 2 && cfg.allowLive !== true) throw new Error('This is a real-money account. Live trading is disabled in gateway.json (allowLive=false). Test on demo first.');
-  if (m.accountTradeAllowed !== true) throw new Error('This broker account does not permit expert trading. Check the password and broker permissions.');
+  if (Number(m.tradeMode) === 2 && cfg.allowLive !== true) throw fatal('This is a real-money account. Live trading is disabled in gateway.json (allowLive=false). Test on demo first.');
+  if (m.accountTradeAllowed !== true) throw fatal('This broker account does not permit expert trading. Use the main password (not the investor/read-only one) and check broker permissions.');
 }
-const TRANSIENT = /10005|IPC|timeout|not running|disconnected|terminal_info|account_info/i;
+const pause = async (rev, ms) => { const end = Date.now() + ms; while (Date.now() < end && rev === L.revision) await sleep(250); };
+const setPhase = (rev, info) => { if (rev === L.revision) L.phase = phaseText({ attempts: ATTEMPTS, ...info }); };
+const journalWord = j => (j.authorized ? 'signed-in' : j.failed ? 'refused: ' + (j.failed.reason || 'no reason given') : j.started ? 'started' : 'waiting');
+const freeMemoryMB = () => Math.round(os.freemem() / 1048576);
+// One launch of this account's private terminal, then a wait until the broker AND the data reader both confirm.
+// Returns { kind: 'up' | 'cancelled' | <reason from diagnose.js> }.
+async function signInOnce(rev, attempt) {
+  const mark = markJournal(cfg.mt5DataDir);
+  setPhase(rev, { stage: 'start', attempt });
+  if (!(await spawnTerminal(false, rev))) return { kind: 'cancelled' };
+  const deadline = Date.now() + VERIFY_MS;
+  let journal = {}, authorizedAt = 0, restarts = 0, lastRead = 0;
+  while (Date.now() < deadline && rev === L.revision) {
+    const m = snapshot();
+    if (m.up) { validateAccount(m); return { kind: 'up' }; }
+    if (Date.now() - lastRead >= 1000) {
+      lastRead = Date.now();
+      journal = readJournal(cfg.mt5DataDir, mark, S.login);
+      L.journal = journalWord(journal); if (journal.build) L.build = journal.build;
+      // The broker answered "no": waiting longer cannot change that.
+      if (journal.failed && journal.failed.kind === 'rejected') break;
+      if (journal.authorized) { authorizedAt = authorizedAt || Date.now(); setPhase(rev, { stage: 'attach', attempt }); }
+      else setPhase(rev, { stage: journal.started ? 'signin' : 'start', attempt });
+    }
+    // The broker accepted the login but no data arrives: only the reader is stuck. Restart it, not MT5.
+    if (authorizedAt && restarts < 2 && Date.now() - authorizedAt > BRIDGE_GRACE_MS * (restarts + 1)) {
+      restarts++; log('Broker accepted the login but no data yet; restarting the reader.'); stopMonitor(); startMonitor();
+    }
+    if (L.child && L.child.exitCode !== null) break; // MT5 closed by itself
+    await sleep(500);
+  }
+  if (rev !== L.revision) return { kind: 'cancelled' };
+  journal = readJournal(cfg.mt5DataDir, mark, S.login);
+  const found = classify({ journal, monitorErr: String(snapshot().err || L.monitorError || ''), freeMB: freeMemoryMB(), childAlive: !!(L.child && L.child.exitCode === null) });
+  L.journal = journalWord(journal); L.kind = found.kind;
+  return found;
+}
+// Sign in, and keep trying by itself. Only a refusal by the broker (or a setup problem only the server owner can fix)
+// stops it early; everything else is retried with a fresh MT5 start, so nobody has to log in on the VPS.
 async function verifyAccount(rev) {
   // Reuse a fresh, identity-matched idle connection prepared after saving credentials.
   const alreadyUp = snapshot();
-  if (alreadyUp.up) { validateAccount(alreadyUp); return true; }
-  let why = '';
-  // A brand-new MT5 copy often stalls once on its first launch (self-update, first-run setup).
-  // Restart it once by itself instead of asking the user to tap Save again.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (!(await spawnTerminal(false, rev))) return false;
-    const deadline = Date.now() + VERIFY_MS;
-    while (Date.now() < deadline && rev === L.revision) {
-      const m = snapshot();
-      if (m.up) { validateAccount(m); return true; }
-      await sleep(1000);
-    }
+  if (alreadyUp.up && L.up) { validateAccount(alreadyUp); return true; } // L.up: the terminal is really still open
+  const lockDir = path.dirname(cfg.mt5DataDir);
+  let strikes = 0, last = null;
+  for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     if (rev !== L.revision) return false;
-    why = String(snapshot().err || L.monitorError || '');
-    log(`Verification attempt ${attempt + 1} failed:`, why || 'no telemetry');
-    // "Wrong password" is only true when MT5 answered and refused: that is not retried.
-    if (!TRANSIENT.test(why || 'timeout')) break;
+    L.attempt = attempt;
+    const lock = { name: path.basename(HOME), isCancelled: () => rev !== L.revision, onWait: () => setPhase(rev, { waitingTurn: true }) };
+    const result = await withStartLock(lockDir, lock, () => signInOnce(rev, attempt));
+    if (!result || result.kind === 'cancelled' || rev !== L.revision) return false;
+    if (result.kind === 'up') { L.failures = 0; L.kind = ''; return true; }
+    last = result;
+    log(`Sign-in try ${attempt}/${ATTEMPTS}: ${result.kind}${result.reason ? ' (' + result.reason + ')' : ''}; MT5 journal: ${L.journal}; free memory ${freeMemoryMB()} MB`);
+    if (result.kind === 'rejected' || result.kind === 'mismatch') { if (++strikes >= 2) break; } // once more, to rule out a first-start glitch
+    else if (result.definitive) break; // only the server owner can fix it
+    if (attempt < ATTEMPTS) await pause(rev, PAUSE_MS * attempt);
   }
-  if (TRANSIENT.test(why || 'timeout')) throw new Error('MT5 on the server is not responding yet. The server may be busy or short of memory. Wait one minute, then tap Save again.');
-  throw new Error('Your broker did not accept the sign-in. Check the login number, password and exact server name, then tap Save again.');
+  if (rev !== L.revision) return false;
+  throw Object.assign(new Error(last.message), { kind: last.kind, definitive: last.definitive || strikes >= 2 });
 }
 const enqueue = fn => { const next = L.busy.then(fn, fn); L.busy = next.catch(() => {}); return next; };
 function credentialsReady() {
@@ -218,7 +275,7 @@ function requestStart() {
   if (L.closing) throw new Error('Close all is still in progress. Wait for the broker result.');
   if (L.idleStarting) throw new Error('MT5 is signing in with your saved broker account. Wait until Live shows MT5 ready; you do not need to enter the login again.');
   if (L.starting || L.run) return { ok: true, run: L.run, starting: L.starting };
-  const rev = ++L.revision; L.starting = true; L.run = false; L.error = '';
+  const rev = ++L.revision; L.starting = true; L.run = false; L.error = ''; L.rejected = ''; L.nextTry = 0;
   event('sys', `Starting ${EA_NAME} on ${S.symbol} ${TIMEFRAME}`);
   enqueue(async () => {
     try {
@@ -248,7 +305,8 @@ function requestStart() {
         event('sys', L.error);
         // Go back to the signed-in idle terminal so Start works again at once.
         const why = L.error;
-        try { if (WIN && !L.closing) { launchIdle(); L.error = why; } } catch { /* credentials missing */ }
+        if (e.definitive) L.rejected = why; // the person must change something; do not loop
+        else try { if (WIN && !L.closing) { launchIdle(); L.error = why; } } catch { /* credentials missing */ }
       }
     }
   });
@@ -279,22 +337,27 @@ async function warmUp(rev) {
   if (done) atomicJson(WARM, { at: Date.now() });
 }
 function markWarm() { try { if (!fs.existsSync(WARM)) atomicJson(WARM, { at: Date.now() }); } catch { /* optional */ } }
-function launchIdle() {
+// manual=true: a person asked (Save, Stop, Start failed). manual=false: the server is retrying on its own.
+function launchIdle(manual = true) {
   credentialsReady();
   if (L.run || L.starting || L.idleStarting) return { ok: true, run: L.run, starting: L.starting, idleStarting: L.idleStarting };
-  const rev = ++L.revision; L.idleStarting = true; L.error = '';
+  const rev = ++L.revision; L.idleStarting = true; L.error = ''; L.rejected = ''; L.nextTry = 0; L.phase = ''; L.attempt = 0;
+  if (manual) L.failures = 0;
   enqueue(async () => {
     try {
       if (!(await verifyAccount(rev)) || rev !== L.revision) return;
-      L.error = ''; markWarm();
+      L.error = ''; L.kind = ''; L.failures = 0; L.nextTry = 0; markWarm();
       event('sys', 'MT5 account is connected and verified. GoldGrid is installed on M5 and remains stopped until Start.');
     } catch (e) {
       if (rev === L.revision) {
         L.error = String(e.message);
         try { await killTerminal(); } catch (stopError) { L.error += ' Stop failed: ' + stopError.message; }
+        // A refusal by the broker waits for the person to fix the login. Anything else is tried again by itself.
+        if (e.definitive) { L.rejected = L.error; L.nextTry = 0; }
+        else { L.failures++; L.nextTry = Date.now() + retryDelay(L.failures, RETRY_BASE_MS); log(`Will try again in ${Math.round(retryDelay(L.failures, RETRY_BASE_MS) / 1000)} s.`); }
         event('sys', L.error);
       }
-    } finally { if (rev === L.revision) L.idleStarting = false; }
+    } finally { if (rev === L.revision) { L.idleStarting = false; L.phase = ''; } }
   });
   return { ok: true, run: false, starting: false, idleStarting: true };
 }
@@ -327,8 +390,12 @@ function currentStatus() {
   ingest(); const m = snapshot(), a = analytics(accountDeals()), day = new Date().toISOString().slice(0, 10);
   const today = a.series.find(r => r.day === day) || { wins: 0, losses: 0, breakeven: 0, netPnl: 0 };
   const todayOpens = accountDeals().filter(d => [0, 2].includes(Number(d.entry)) && new Date(Number(d.time)).toISOString().slice(0, 10) === day).length;
-  const state = L.starting ? 'Starting MT5 and verifying broker account…' : L.idleStarting ? 'Signing into MT5 with your saved broker login…' : L.run ? '' : m.up ? 'MT5 is ready. Press Start to enable GoldGrid.' : 'GoldGrid is installed on M5. Waiting for the saved MT5 account to connect.';
+  const retrying = !!L.nextTry && !!S.hasPw && !L.idleStarting && !L.rejected && !L.run && !L.starting && !L.closing;
+  const retryIn = retrying ? Math.max(0, Math.round((L.nextTry - Date.now()) / 1000)) : 0;
+  const state = L.starting ? 'Starting MT5 and verifying broker account…' : L.idleStarting ? (L.phase || 'Signing into MT5 with your saved broker login…') : retrying ? `Trying again by itself in ${retryIn} s.` : L.run ? '' : m.up ? 'MT5 is ready. Press Start to enable GoldGrid.' : 'GoldGrid is installed on M5. Waiting for the saved MT5 account to connect.';
   return { run: L.run, starting: L.starting, idleStarting: L.idleStarting, closing: L.closing, conn: m.up, mt5Up: L.up, sym: S.symbol, tf: TIMEFRAME,
+    phase: L.phase, attempt: L.attempt, attempts: ATTEMPTS, retrying, retryIn, rejected: !!L.rejected,
+    diag: { kind: L.kind, journal: L.journal, build: L.build, freeMB: freeMemoryMB(), totalMB: Math.round(os.totalmem() / 1048576), cpus: os.cpus().length, failures: L.failures },
     age: m.at ? Math.round(Date.now() / 1000 - m.at) : -1,
     bid: m.bid || 0, ask: m.ask || 0, bal: m.balance || 0, eq: m.equity || 0, spread: m.spread || 0,
     pos: m.up && Array.isArray(m.pos) ? m.pos : [], pendingOrders: m.up ? (m.orders || []).length : null,
@@ -451,20 +518,41 @@ server.listen(cfg.appPort, cfg.appHost, () => {
   else if (WIN) { const rev = L.revision; enqueue(() => warmUp(rev)).catch(e => log('Warm-up skipped:', e.message)); }
 });
 let checking = false, lastInstall = 0;
+// Every 5 seconds: keep the saved account signed in. If MT5 vanished, the data reader died, or a sign-in failed
+// for a temporary reason, bring it back by itself. A person never has to log in again for that.
 const timer = setInterval(async () => {
   if (checking) return; // never stack slow process checks
   checking = true;
   try {
     ingest();
-    if ((L.run || L.starting || L.idleStarting) && !L.monitor && L.up) startMonitor();
+    const hasAccount = !!(S.login && S.server && S.hasPw);
+    if (WIN && L.up && hasAccount && !L.monitor && !L.shutting && !L.closing && Date.now() - (L.monitorFailedAt || 0) > 30000) startMonitor(); // the data reader exited: restart just that
     if (WIN && L.up && !(await terminalUp())) {
-      L.up = false; L.stopped = true;
+      L.up = false; L.stopped = true; stopMonitor(); invalidateSnapshot('MT5 closed');
       if (L.run) { L.run = false; L.error = 'MT5 exited. Trading stopped; press Start after checking the VPS.'; event('sys', L.error); }
+      else if (hasAccount && !L.rejected && !L.starting && !L.idleStarting && !L.closing) { L.nextTry = Date.now() + Math.min(5000, TICK_MS); log('Idle MT5 closed; starting it again.'); }
     }
-    if (!L.up && !L.starting && !L.idleStarting && !L.closing && Date.now() - lastInstall > 60000) { lastInstall = Date.now(); install(); }
+    const busy = L.starting || L.idleStarting || L.closing;
+    const wantsIdle = WIN && !L.shutting && !busy && !L.run && !L.rejected && hasAccount;
+    if (WIN && L.up && !busy) {
+      if (snapshot().up) L.downSince = 0;
+      else {
+        L.downSince = L.downSince || Date.now();
+        const quiet = Date.now() - L.downSince;
+        // Bot is trading but the data stopped: restart only the reader, never the terminal.
+        if (L.run && quiet > 60000 && Date.now() - L.kick > 60000) { L.kick = Date.now(); log('No data for 60 s while running; restarting the reader.'); stopMonitor(); startMonitor(); }
+        // Idle terminal alive but silent for 2 minutes: start the whole sign-in again.
+        if (wantsIdle && quiet > 120000) {
+          L.downSince = 0; log('Idle MT5 sent no data for 2 minutes; restarting it.');
+          try { await killTerminal(); L.nextTry = Date.now(); } catch (e) { log('Restart of idle MT5 failed:', e.message); }
+        }
+      }
+    } else if (!L.up) L.downSince = 0;
+    if (wantsIdle && L.nextTry && Date.now() >= L.nextTry) { try { launchIdle(false); } catch (e) { L.nextTry = Date.now() + 60000; log('Retry skipped:', e.message); } }
+    if (!L.up && !busy && Date.now() - lastInstall > 60000) { lastInstall = Date.now(); install(); }
   } catch (e) { log('Background check:', e.message); } // retried in 5 s; not a user problem
   finally { checking = false; }
-}, 5000);
+}, TICK_MS);
 let stopping = false;
 async function shutdown() {
   if (stopping) return; stopping = true; L.shutting = true; ++L.revision;

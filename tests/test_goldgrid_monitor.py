@@ -211,6 +211,19 @@ class ConfigurationTests(unittest.TestCase):
                          r"\\host\share\mt5")
 
 
+class AttachTimeoutConfigTests(unittest.TestCase):
+    def test_default_and_bounds_of_one_attach_attempt(self):
+        env = environment("unused")
+        self.assertEqual(gm.Config.from_env(env).init_timeout_ms, 20000)
+        for raw, expected in (("1000", 5000), ("30000", 30000), ("999999", 120000)):
+            env["KANAIRY_INIT_TIMEOUT_MS"] = raw
+            self.assertEqual(gm.Config.from_env(env).init_timeout_ms, expected)
+        for bad in ("", "abc", "-5", "1.5"):
+            env["KANAIRY_INIT_TIMEOUT_MS"] = bad
+            with self.assertRaises(ValueError):
+                gm.Config.from_env(env)
+
+
 class ProcessProbeTests(unittest.TestCase):
     def probe(self, kernel):
         with patch.object(gm.sys, "platform", "win32"), \
@@ -288,7 +301,7 @@ class MonitorTests(unittest.TestCase):
         snapshot = self.monitor.poll()
         self.assertTrue(snapshot["up"])
         self.assertEqual(self.mt5.calls[0],
-                         ("initialize", (), {"path": TERMINAL, "portable": True}))
+                         ("initialize", (), {"path": TERMINAL, "portable": True, "timeout": 20000}))
         self.running.assert_called_once_with(TERMINAL)
         self.monitor.poll()
         self.assertEqual(self.mt5.count("initialize"), 1)
@@ -321,6 +334,12 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(mt5.count("history_deals_get"), 0)
                 self.assertEqual(mt5.count("shutdown"), 1)
         self.assertFalse(self.monitor.journal.exists())
+
+    def test_server_name_letter_case_does_not_matter(self):
+        self.mt5.account.server = "BROKER-demo"
+        snapshot = self.monitor.poll()
+        self.assertTrue(snapshot["up"], snapshot["err"])
+        self.assertEqual(snapshot["server"], "Broker-Demo")
 
     def test_terminal_directory_normalizes_before_matching(self):
         self.mt5.terminal.path = "c:/KANAIRY/users/42/MT5/./"
@@ -717,7 +736,7 @@ class MainTests(unittest.TestCase):
         self.assertEqual(adapter.count("shutdown"), 1)
         self.assertEqual(adapter.count("history_deals_get"), 1)
         self.assertEqual(adapter.calls[0],
-                         ("initialize", (), {"path": TERMINAL, "portable": True}))
+                         ("initialize", (), {"path": TERMINAL, "portable": True, "timeout": 20000}))
         snapshot = json.loads((self.data / "monitor.json").read_text())
         self.assertFalse(snapshot["up"])
         self.assertEqual(snapshot["err"], "Monitor stopped")

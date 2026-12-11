@@ -7,6 +7,8 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { mt5Process } from './mt5proc.js';
 import { readJson, provisionTerminal, requiredUrls, iniText, EA_NAME, sha256 } from './goldgrid.js';
+import { parseJournal, readSince } from './mt5log.js';
+import { clearStaleStartLock } from './startlock.js';
 const DIR = path.dirname(fileURLToPath(import.meta.url)), WIN = process.platform === 'win32';
 const HOME = process.env.KANAIRY_HOME || (WIN ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'Kanairy') : path.join(os.homedir(), '.kanairy'));
 const FIX = process.argv.includes('--fix'), lines = [];
@@ -23,6 +25,21 @@ if (!WIN) say('INFO', 'This is not Windows. MT5 runtime and broker trading canno
 const python = await run(gw?.pythonPath || (WIN ? 'python' : 'python3'), ['-c', 'import MetaTrader5; print(MetaTrader5.__version__)']);
 if (python.ok) say('OK', 'Python MetaTrader5 ' + python.out.trim());
 else say(WIN ? 'FAIL' : 'INFO', 'Trade monitoring requires 64-bit Windows Python: python -m pip install -r requirements.txt');
+// A small server is the most common reason MT5 is slow to answer the app's reader. Say so plainly.
+const totalMB = Math.round(os.totalmem() / 1048576), freeMB = Math.round(os.freemem() / 1048576), accountCount = Object.keys(users).length;
+const comfortableMB = 2048 + 512 * Math.max(1, accountCount);
+say(freeMB >= 600 ? 'OK' : freeMB >= 300 ? 'WARN' : 'FAIL', `Memory: ${freeMB} MB free of ${totalMB} MB; ${os.cpus().length} CPU(s).`);
+if (totalMB < comfortableMB) say('WARN', `${accountCount || 1} account(s) are comfortable with about ${comfortableMB} MB. With less, MT5 is slow to answer and sign-in needs several automatic retries. More memory is the best fix.`);
+const lockFolders = new Set();
+for (const [name] of Object.entries(users)) {
+  const folder0 = path.join(HOME, 'users', name), cfg0 = readJson(path.join(folder0, 'config.json'));
+  if (cfg0?.mt5DataDir) lockFolders.add(path.dirname(cfg0.mt5DataDir));
+}
+for (const dir of lockFolders) {
+  if (!fs.existsSync(path.join(dir, '.start.lock'))) continue;
+  if (FIX && clearStaleStartLock(dir)) say('FIXED', 'Removed a start lock that no running account was holding.');
+  else say('INFO', 'An account is starting MT5 right now (start lock present). Others wait their turn.');
+}
 for (const [name] of Object.entries(users)) {
   const folder = path.join(HOME, 'users', name), cfg = readJson(path.join(folder, 'config.json'));
   if (!cfg) { say('FAIL', `[${name}] worker settings missing. Restart the gateway.`); continue; }
@@ -48,6 +65,16 @@ for (const [name] of Object.entries(users)) {
     if (FIX && running) say('INFO', `[${name}] running terminal unchanged. Stop this user in the app before --fix.`);
   }
   const state = readJson(path.join(folder, 'data', 'state.json'), {});
+  // What MT5 itself says about the broker, straight from its own journal.
+  if (cfg.mt5DataDir) {
+    const journal = parseJournal(readSince(cfg.mt5DataDir, { name: '', size: 0 }, 131072), state.login || '');
+    if (journal.lines) say('INFO', `[${name}] MT5 build ${journal.build || 'unknown'}; broker: ${journal.authorized ? 'signed in to ' + journal.authorized.server : journal.failed ? 'refused (' + (journal.failed.reason || 'no reason given') + ')' : 'no sign-in line yet'}${journal.updateFailed ? '; MT5 reported an update problem' : ''}.`);
+    const leftover = path.join(cfg.mt5DataDir, 'liveupdate');
+    if (fs.existsSync(leftover)) {
+      if (FIX && inspected && !running) { try { fs.rmSync(leftover, { recursive: true, force: true }); say('FIXED', `[${name}] removed a half-finished MT5 update folder.`); } catch (e) { say('FAIL', `[${name}] cannot remove the update folder: ${e.message}`); } }
+      else say('WARN', `[${name}] a half-finished MT5 update folder exists. Run fix-everything.bat while this account is stopped.`);
+    }
+  }
   say(state.tf === 'M5' ? 'OK' : 'FAIL', `[${name}] timeframe: ${state.tf || 'not initialized'}; required M5.`);
   try {
     const route = '/api/status', ts = String(Date.now()), nonce = crypto.randomBytes(8).toString('hex');
@@ -56,6 +83,7 @@ for (const [name] of Object.entries(users)) {
     const st = await res.json(); if (!res.ok) throw new Error(st.error || `HTTP ${res.status}`);
     say('OK', `[${name}] API; ${st.run ? 'running' : st.starting ? 'starting' : 'stopped'}; telemetry ${st.conn ? 'connected' : 'not connected'}.`);
     if (st.err) say('INFO', `[${name}] ${st.err}`);
+    if (st.diag) say('INFO', `[${name}] sign-in: ${st.rejected ? 'refused, waiting for a corrected login' : st.retrying ? 'trying again by itself in ' + st.retryIn + ' s' : st.idleStarting ? st.phase || 'in progress' : st.conn ? 'connected' : 'idle'}; last problem: ${st.diag.kind || 'none'}; MT5 journal: ${st.diag.journal || 'n/a'}; failures so far: ${st.diag.failures || 0}.`);
   } catch (e) { say('FAIL', `[${name}] worker unreachable: ${e.message}`); }
 }
 if (gw) {

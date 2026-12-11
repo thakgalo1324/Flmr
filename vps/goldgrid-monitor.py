@@ -62,6 +62,7 @@ class Config:
     history_days: float = 30
     magic: object = None
     since: float = 0
+    init_timeout_ms: int = 20000
 
     @classmethod
     def from_env(cls, env=None):
@@ -90,9 +91,15 @@ class Config:
         since = float(env.get("KANAIRY_SINCE", "0"))
         if not math.isfinite(since) or since < 0:
             raise ValueError("KANAIRY_SINCE must be nonnegative finite UNIX seconds")
+        # How long ONE attach attempt may wait for the terminal. Short attempts that repeat every
+        # poll recover from a slow start much sooner than one long blocking wait.
+        raw_timeout = env.get("KANAIRY_INIT_TIMEOUT_MS", "20000")
+        if not re.fullmatch(r"[0-9]+", raw_timeout):
+            raise ValueError("KANAIRY_INIT_TIMEOUT_MS must be whole milliseconds")
+        init_timeout = min(120000, max(5000, int(raw_timeout)))
         return cls(Path(env["KANAIRY_DATA"]), terminal, str(int(login)),
                    env["KANAIRY_SERVER"], env["KANAIRY_SYMBOL"], days,
-                   None if raw_magic is None else int(raw_magic), since)
+                   None if raw_magic is None else int(raw_magic), since, init_timeout)
 
 
 def terminal_is_running(terminal):
@@ -255,8 +262,9 @@ class Monitor:
         account = self.mt5.account_info()
         if account is None:
             raise IdentityError(self.api_error("account_info"))
+        # Broker server names are not case sensitive: "justmarkets-demo" and "JustMarkets-Demo" are the same server.
         if (str(getattr(account, "login", "")) != self.config.login or
-                getattr(account, "server", None) != self.config.server):
+                str(getattr(account, "server", "")).strip().casefold() != self.config.server.strip().casefold()):
             raise IdentityError("MT5 account login/server mismatch")
         return terminal, account
 
@@ -326,7 +334,8 @@ class Monitor:
             if not self.process_checker(self.config.terminal):
                 raise IdentityError("Configured MT5 terminal is not running")
             if not self.initialized:
-                if not self.mt5.initialize(path=self.config.terminal, portable=True):
+                if not self.mt5.initialize(path=self.config.terminal, portable=True,
+                                           timeout=self.config.init_timeout_ms):
                     raise IdentityError(self.api_error("initialize"))
                 self.initialized = True
             terminal, account = self.identity()

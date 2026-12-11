@@ -1,2 +1,5 @@
 __pycache__/
 *.pyc
+
+# Diagnostic report written by vps/doctor.js
+vps/data/

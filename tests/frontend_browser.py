@@ -128,6 +128,29 @@ def main():
             checks += 1
             page.evaluate("mock.state.err=''"); refresh(page)
 
+            # The server retries temporary sign-in problems by itself: show its real step and a countdown, never a failure.
+            page.evaluate("mock.state.conn=false;mock.state.idleStarting=true;mock.state.phase='Broker accepted the login. Reading your account…'"); refresh(page)
+            assert 'Reading your account' in page.locator('.hint').inner_text()
+            page.evaluate("mock.state.idleStarting=false;mock.state.phase='';mock.state.retrying=true;mock.state.retryIn=12;mock.state.err='MT5 could not reach your broker yet. The server keeps trying by itself.'"); refresh(page)
+            assert 'keeps trying by itself' in page.locator('.hint').inner_text()
+            assert 'Next try in 12 s' in page.locator('.hint').inner_text()
+            assert page.locator('#connTxt').inner_text() == 'Reconnecting'
+            assert crown.get_attribute('aria-disabled') == 'true'
+            checks += 1
+
+            # The black sign-in box stays calm while the server retries, and only a refusal by the broker ends it as failed.
+            page.evaluate("async()=>{await B.pollNow();const m=await import('./js/lux/signin.js');window.__box=m.openSignIn();window.__box.settle('pending');}")
+            page.wait_for_function("document.querySelector('#signin [role=status]').textContent.includes('Next try in 12 s')", timeout=8000)
+            assert 'FAILED' not in page.locator('#signin [role=status]').inner_text()
+            page.evaluate("mock.state.retrying=false;mock.state.rejected=true;mock.state.err='Your broker did not accept the sign-in. Check the login number, password and exact server name, then tap Save.'")
+            page.evaluate("B.pollNow()")
+            page.wait_for_function("document.querySelector('#signin [role=status]').textContent.includes('FAILED')", timeout=8000)
+            assert 'did not accept' in page.locator('#signin [role=status]').inner_text()
+            page.evaluate("document.getElementById('signin')?.remove()")
+            page.evaluate("mock.state.rejected=false;mock.state.retrying=false;mock.state.conn=true;mock.state.err=''"); refresh(page)
+            assert crown.get_attribute('aria-disabled') == 'false'
+            checks += 1
+
             page.evaluate("mock.state.run=true;mock.state.err=''"); refresh(page)
             assert 'GoldGridscalpingMT5' in page.locator('.hint').inner_text()
             assert 'M5' in page.locator('.hint').inner_text()

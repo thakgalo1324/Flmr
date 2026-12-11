@@ -13,7 +13,7 @@ const delay = ms => new Promise(r => setTimeout(r, ms));
 const freePort = () => new Promise(resolve => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 
-test('gateway provisions ten isolated GoldGrid M5 accounts and never falls back to old engine', { timeout: 45000 }, async () => {
+test('gateway provisions ten isolated GoldGrid M5 accounts and never falls back to old engine', { timeout: 120000 }, async () => {
   if (process.platform === 'win32') return; // This harness intentionally exercises the no-Windows execution guard.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'goldgrid-gateway-'));
   const publicPort = await freePort(), adminPort = await freePort();
@@ -35,14 +35,14 @@ test('gateway provisions ten isolated GoldGrid M5 accounts and never falls back 
     return { status: response.status, data: await response.json(), headers };
   };
   try {
-    for (let n = 0; n < 100; n++) { try { if ((await fetch(url + '/api/status')).status === 401) break; } catch { /* starting */ } await delay(50); }
+    for (let n = 0; n < 400; n++) { try { if ((await fetch(url + '/api/status')).status === 401) break; } catch { /* starting */ } await delay(50); }
     assert.equal((await fetch(`http://127.0.0.1:${adminPort}/list`)).status, 401);
     const owner = (await admin('/list')).users.find(u => u.name === 'owner'); assert.deepEqual(owner, { name: 'owner', code: 'K7M-4QX-9TD' }, logs);
     for (let n = 2; n <= 10; n++) assert.equal((await admin('/new?name=user' + n)).ok, true);
     assert.equal((await admin('/new?name=eleven')).ok, false);
     const users = (await admin('/list')).users; assert.equal(users.length, 10);
     let status;
-    for (let n = 0; n < 100; n++) { status = await signed(owner.code, 'GET', '/api/status'); if (status.status === 200 && status.data.prep === 'ready') break; await delay(50); }
+    for (let n = 0; n < 400; n++) { status = await signed(owner.code, 'GET', '/api/status'); if (status.status === 200 && status.data.prep === 'ready') break; await delay(50); }
     assert.equal(status.status, 200, logs); assert.equal(status.data.tf, 'M5'); assert.equal(status.data.run, false); assert.equal(status.data.ea.name, 'GoldGridscalpingMT5');
     const me = await signed(owner.code, 'GET', '/api/me'); assert.equal(me.data.timeframe, 'M5');
     const replay = await fetch(url + '/api/me', { headers: me.headers }); assert.equal(replay.status, 401);
@@ -53,11 +53,11 @@ test('gateway provisions ten isolated GoldGrid M5 accounts and never falls back 
     const injection = await signed(owner.code, 'POST', '/api/login', { login: '1234', server: 'Demo\n[Experts]', password: 'pw', symbol: 'XAUUSD' }); assert.equal(injection.data.ok, false);
     const second = users.find(u => u.name === 'user2');
     let other;
-    for (let n = 0; n < 100; n++) { other = await signed(second.code, 'GET', '/api/status'); if (other.status === 200) break; await delay(50); }
+    for (let n = 0; n < 400; n++) { other = await signed(second.code, 'GET', '/api/status'); if (other.status === 200) break; await delay(50); }
     assert.equal(other.data.info.login, '');
     for (const u of users) {
       const dir = path.join(home, 'mt5', u.name);
-      for (let n = 0; n < 100 && !fs.existsSync(path.join(dir, 'MQL5', 'Experts', 'GoldGridscalpingMT5.ex5')); n++) await delay(25);
+      for (let n = 0; n < 600 && !fs.existsSync(path.join(dir, 'MQL5', 'Experts', 'GoldGridscalpingMT5.ex5')); n++) await delay(25);
       assert.ok(fs.existsSync(path.join(dir, 'MQL5', 'Experts', 'GoldGridscalpingMT5.ex5')), u.name);
       const config = fs.readFileSync(path.join(dir, 'config', 'common.ini'), 'utf8');
       assert.match(config, /https:\/\/127\.0\.1\.10/); assert.match(config, /Enabled=0/);
@@ -77,8 +77,10 @@ test('gateway provisions ten isolated GoldGrid M5 accounts and never falls back 
     const analysis = await signed(owner.code, 'GET', '/api/analytics'); assert.equal(analysis.data.totals.trades, 1); assert.equal(analysis.data.totals.netPnl, 8);
     const legacy = await signed(owner.code, 'POST', '/api/ea/mode', { mode: 'kanairy', tf: 'M1' }); assert.equal(legacy.status, 410);
     const start = await signed(owner.code, 'POST', '/api/run', { on: true }); assert.equal(start.data.starting, true);
-    await delay(100);
-    const failed = await signed(owner.code, 'GET', '/api/status'); assert.equal(failed.data.run, false); assert.match(failed.data.err, /Windows VPS/);
+    // The start runs asynchronously; a loaded CI machine can need much longer than 100 ms to report the error.
+    let failed;
+    for (let n = 0; n < 200; n++) { failed = await signed(owner.code, 'GET', '/api/status'); if (/Windows VPS/.test(failed.data.err || '')) break; await delay(50); }
+    assert.equal(failed.data.run, false); assert.match(failed.data.err, /Windows VPS/);
     assert.equal((await signed(owner.code, 'POST', '/api/run', { on: false })).data.run, false);
     const secrets = fs.readFileSync(path.join(folder, 'secrets.json'), 'utf8'); assert.ok(!secrets.includes('test-password'));
   } finally {
